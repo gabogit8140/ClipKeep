@@ -361,7 +361,7 @@ export const IOSSetupView: React.FC<IOSSetupViewProps> = ({bridge, onGoToFetch})
                 </span>
                 <button
                   type="button"
-                  onClick={() => void launchAShellMiniWithCommand('pip install -U yt-dlp')}
+                  onClick={() => void launchAShellMiniWithCommand('pip install --no-deps -U yt-dlp')}
                   className="font-medium text-blue-700 hover:underline whitespace-nowrap"
                 >
                   Install yt-dlp

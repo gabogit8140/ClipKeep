@@ -13,25 +13,70 @@ One-time setup inside a-Shell mini:
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote, urljoin
+import importlib
 import ipaddress
 import json
 import mimetypes
 import os
 import re
+import runpy
 import shutil
+import site
 import socket
+import sys
 import tempfile
 import urllib.error
 import urllib.request
 
-try:
-    import yt_dlp
-except ImportError:
-    raise SystemExit(
-        "yt-dlp is not installed in a-Shell mini yet.\n"
-        "Run: pip install --upgrade yt-dlp\n"
-        "Then run: python3 clipkeep_bridge.py"
-    )
+
+def ensure_yt_dlp():
+    try:
+        import yt_dlp  # type: ignore
+        return yt_dlp
+    except ImportError:
+        pass
+
+    print("Installing yt-dlp in a-Shell mini (first time only)...", flush=True)
+    original_argv = sys.argv[:]
+    installed = False
+    for pip_args in (
+        ["pip", "install", "--no-deps", "-U", "yt-dlp"],
+        ["pip", "install", "-U", "yt-dlp"],
+    ):
+        try:
+            sys.argv = pip_args
+            runpy.run_module("pip", run_name="__main__")
+            installed = True
+            break
+        except SystemExit as exc:
+            if exc.code in (0, None):
+                installed = True
+                break
+        except Exception as exc:
+            print(f"pip attempt failed ({exc}), trying fallback...", flush=True)
+        finally:
+            sys.argv = original_argv
+
+    user_site = site.getusersitepackages()
+    if user_site and os.path.isdir(user_site) and user_site not in sys.path:
+        site.addsitedir(user_site)
+    importlib.invalidate_caches()
+
+    try:
+        import yt_dlp  # type: ignore
+        return yt_dlp
+    except ImportError:
+        if not installed:
+            raise SystemExit(
+                "Could not auto-install yt-dlp.\n"
+                "Run these two commands separately in a-Shell mini:\n"
+                "  pip install --no-deps -U yt-dlp\n"
+                "  python3 clipkeep_bridge.py"
+            )
+        raise
+
+
+yt_dlp = ensure_yt_dlp()
 
 HOST = "127.0.0.1"
 PORT = 8787
@@ -468,10 +513,14 @@ class ClipkeepBridgeHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "Not found"})
 
 
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
 def main():
-    server = ThreadingHTTPServer((HOST, PORT), ClipkeepBridgeHandler)
-    print(f"Clipkeep a-Shell mini bridge ready on http://{HOST}:{PORT}")
-    print("Keep a-Shell mini open in Slide Over / Split View or switch back to Clipkeep.")
+    server = ReusableThreadingHTTPServer((HOST, PORT), ClipkeepBridgeHandler)
+    print(f"Clipkeep a-Shell mini bridge ready on http://{HOST}:{PORT}", flush=True)
+    print("Switch back to Clipkeep — setup will verify automatically.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

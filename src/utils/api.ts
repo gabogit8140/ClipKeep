@@ -36,7 +36,7 @@ export function getGitHubPagesBaseUrl(): string {
 
 export function buildAShellSetupCommand(): string {
   const bridgeUrl = `${getGitHubPagesBaseUrl()}clipkeep_bridge.py`;
-  return `curl -fsSL "${bridgeUrl}" -o clipkeep_bridge.py && pip install -U yt-dlp && python3 clipkeep_bridge.py`;
+  return `python3 -c "(__import__('urllib.request').request.urlretrieve('${bridgeUrl}','clipkeep_bridge.py'),__import__('runpy').run_path('clipkeep_bridge.py',run_name='__main__'))"`;
 }
 
 export function buildAShellCommand(params: {

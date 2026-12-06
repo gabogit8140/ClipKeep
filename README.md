@@ -16,9 +16,9 @@
 
 ### Option 1 — Live a-Shell mini Bridge (Full In-App Experience)
 
-1. Open **Clipkeep** at https://gabogit8140.github.io/ClipKeep/, go to **a-Shell Setup**, and tap **Set Up & Open a-Shell mini** (or run once inside a-Shell mini):
+1. Open **Clipkeep** at https://gabogit8140.github.io/ClipKeep/, go to **a-Shell Setup**, and tap **Set Up & Open a-Shell mini** (or run this single command once inside a-Shell mini):
    ```bash
-   curl -fsSL "https://gabogit8140.github.io/ClipKeep/clipkeep_bridge.py" -o clipkeep_bridge.py && pip install -U yt-dlp && python3 clipkeep_bridge.py
+   python3 -c "(__import__('urllib.request').request.urlretrieve('https://gabogit8140.github.io/ClipKeep/clipkeep_bridge.py','clipkeep_bridge.py'),__import__('runpy').run_path('clipkeep_bridge.py',run_name='__main__'))"
    ```
 2. Switch back to **Clipkeep** — it automatically verifies setup and connects privately over loopback (`http://127.0.0.1:8787`) to inspect links, display direct video/audio stream URLs, save files to your local **Offline Vault**, and export to **iOS Files** (including iCloud Drive or any cloud drive in the Files app).
 

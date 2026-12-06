@@ -1,39 +1,105 @@
-import React, {useMemo, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
   Film,
-  FolderInput,
   HardDrive,
+  Link2,
+  Loader2,
   Music,
   Play,
   Search,
   Share2,
   Trash2,
+  X,
+  Zap,
 } from 'lucide-react';
-import type {OfflineMediaItem} from '../types/media';
-import {formatBytes, formatSavedDate} from '../utils/format';
+import type {ShortcutSetupState} from '../hooks/useShortcutSetup';
+import type {MediaMode, OfflineMediaItem, VideoQuality} from '../types/media';
+import {buildAShellDownloadToVaultCommand, buildAShellShortcutUrl} from '../utils/api';
+import {
+  copyToClipboard,
+  extractFirstUrl,
+  formatBytes,
+  formatSavedDate,
+  isSafeHttpUrl,
+} from '../utils/format';
 
 interface VaultViewProps {
+  isOnline: boolean;
+  shortcutSetup: ShortcutSetupState;
+  initialUrl: string;
   items: OfflineMediaItem[];
   storageInfo: {usage: number; quota: number; persisted: boolean};
+  pullingState: {
+    active: boolean;
+    loaded: number;
+    total: number | null;
+    waitingReturn: boolean;
+    fallbackHint: string | null;
+  };
+  onStartDownloadToVault: () => void;
+  onRetryPull: () => void;
+  onDismissPullHint: () => void;
   onPlay: (item: OfflineMediaItem) => void;
   onExportFiles: (item: OfflineMediaItem) => Promise<void>;
   onRequestDelete: (item: OfflineMediaItem) => void;
   onImportLocalFiles: (files: FileList) => Promise<void>;
-  onGoToFetch: () => void;
+  onGoToSetup: () => void;
 }
 
+const VIDEO_QUALITIES: {value: VideoQuality; label: string}[] = [
+  {value: 'best', label: 'Best'},
+  {value: '1080', label: '1080p'},
+  {value: '720', label: '720p'},
+  {value: '480', label: '480p'},
+];
+
 export const VaultView: React.FC<VaultViewProps> = ({
+  isOnline,
+  shortcutSetup,
+  initialUrl,
   items,
   storageInfo,
+  pullingState,
+  onStartDownloadToVault,
+  onRetryPull,
+  onDismissPullHint,
   onPlay,
   onExportFiles,
   onRequestDelete,
   onImportLocalFiles,
-  onGoToFetch,
+  onGoToSetup,
 }) => {
+  const [urlInput, setUrlInput] = useState(initialUrl);
+  const [mode, setMode] = useState<MediaMode>('video');
+  const [videoQuality, setVideoQuality] = useState<VideoQuality>('best');
   const [filter, setFilter] = useState<'all' | 'video' | 'audio'>('all');
   const [query, setQuery] = useState('');
+  const [copiedItemId, setCopiedItemId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (initialUrl) {
+      setUrlInput(initialUrl);
+    }
+  }, [initialUrl]);
+
+  const cleanedUrl = useMemo(() => extractFirstUrl(urlInput), [urlInput]);
+  const hasValidUrl = useMemo(() => isSafeHttpUrl(cleanedUrl), [cleanedUrl]);
+
+  const downloadShortcutHref = useMemo(() => {
+    if (!hasValidUrl) return '';
+    return buildAShellShortcutUrl(
+      buildAShellDownloadToVaultCommand({
+        url: cleanedUrl,
+        mode,
+        quality: videoQuality,
+      }),
+    );
+  }, [hasValidUrl, cleanedUrl, mode, videoQuality]);
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -43,7 +109,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
       return (
         item.title.toLowerCase().includes(q) ||
         item.uploader.toLowerCase().includes(q) ||
-        item.extractor.toLowerCase().includes(q)
+        item.filename.toLowerCase().includes(q)
       );
     });
   }, [items, filter, query]);
@@ -58,33 +124,275 @@ export const VaultView: React.FC<VaultViewProps> = ({
       ? Math.min(100, Math.max(2, Math.round((storageInfo.usage / storageInfo.quota) * 100)))
       : 0;
 
+  const pullProgressPct =
+    pullingState.total && pullingState.total > 0
+      ? Math.min(100, Math.round((pullingState.loaded / pullingState.total) * 100))
+      : null;
+
+  const handleCopyDirectUrl = async (itemId: string, directUrl: string) => {
+    const ok = await copyToClipboard(directUrl);
+    if (ok) {
+      setCopiedItemId(itemId);
+      setTimeout(() => setCopiedItemId((cur) => (cur === itemId ? null : cur)), 2000);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Single Way In: Add to Vault */}
+      <section className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6">
+        <div className="flex flex-col gap-1.5 sm:flex-row sm:items-baseline sm:justify-between">
+          <div>
+            <h1 className="font-display text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+              Add to Vault
+            </h1>
+            <p className="mt-0.5 text-sm text-slate-600">
+              Paste a video or audio link and tap <strong>Download to Vault</strong> — a-Shell mini
+              downloads it once, sends it straight into your Vault below, and exits immediately.
+            </p>
+          </div>
+          <div className="pt-1 text-xs sm:pt-0 sm:text-right shrink-0">
+            {shortcutSetup.setupRecord ? (
+              <p className="inline-flex items-center gap-1.5 font-medium text-emerald-700">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Ready · yt-dlp {shortcutSetup.setupRecord.ytdlpVersion}</span>
+              </p>
+            ) : (
+              <button
+                type="button"
+                onClick={onGoToSetup}
+                className="inline-flex items-center gap-1.5 font-medium text-blue-700 hover:underline whitespace-nowrap"
+              >
+                <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Set up Shortcut (15s)</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {!isOnline && (
+          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-950">
+            You are offline. All media in your Vault below is playable in Airplane Mode.
+          </div>
+        )}
+
+        <div className="mt-4 space-y-3.5">
+          <div>
+            <label htmlFor="media-url-input" className="sr-only">
+              Media URL
+            </label>
+            <div className="relative flex items-center">
+              <Link2
+                className="pointer-events-none absolute left-3.5 h-4 w-4 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                id="media-url-input"
+                type="url"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData.getData('text');
+                  if (pasted) {
+                    const extracted = extractFirstUrl(pasted);
+                    if (extracted !== pasted) {
+                      e.preventDefault();
+                      setUrlInput(extracted);
+                    }
+                  }
+                }}
+                placeholder="Tap here and paste any video or audio URL"
+                className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-slate-50/70 pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-700/15"
+              />
+              {urlInput && (
+                <button
+                  type="button"
+                  onClick={() => setUrlInput('')}
+                  aria-label="Clear URL"
+                  className="absolute right-1.5 flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div
+              className="flex items-center gap-1 rounded-xl bg-slate-100 p-1"
+              role="group"
+              aria-label="Media type"
+            >
+              <button
+                type="button"
+                onClick={() => setMode('video')}
+                className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-3.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                  mode === 'video'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Film className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Video</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('audio')}
+                className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-3.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                  mode === 'audio'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Music className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Audio</span>
+              </button>
+            </div>
+
+            {mode === 'video' && (
+              <div
+                className="flex items-center gap-1 rounded-xl bg-slate-100 p-1"
+                role="group"
+                aria-label="Video quality"
+              >
+                {VIDEO_QUALITIES.map((q) => (
+                  <button
+                    key={q.value}
+                    type="button"
+                    onClick={() => setVideoQuality(q.value)}
+                    className={`min-h-[40px] rounded-lg px-2.5 font-mono text-xs font-medium transition-colors ${
+                      videoQuality === q.value
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {q.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Single Primary Download Button */}
+          {hasValidUrl && isOnline ? (
+            <a
+              href={downloadShortcutHref}
+              onClick={() => onStartDownloadToVault()}
+              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-800 active:scale-[0.99]"
+            >
+              <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Download to Vault</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              disabled
+              className="flex min-h-[52px] w-full cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 text-sm font-semibold text-white opacity-50"
+            >
+              <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Download to Vault</span>
+            </button>
+          )}
+        </div>
+
+        {/* Active Transfer Progress */}
+        {pullingState.active && (
+          <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/70 p-4">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-blue-950">
+              <span className="flex items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-700" aria-hidden="true" />
+                <span>Saving downloaded media into Vault...</span>
+              </span>
+              {pullingState.loaded > 0 && (
+                <span className="font-mono tabular-nums">
+                  {formatBytes(pullingState.loaded)}
+                  {pullingState.total ? ` / ${formatBytes(pullingState.total)}` : ''}
+                </span>
+              )}
+            </div>
+            <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-blue-200/80">
+              <div
+                className={`h-full rounded-full bg-blue-700 transition-all duration-150 ${
+                  pullProgressPct === null ? 'w-1/2' : ''
+                }`}
+                style={pullProgressPct !== null ? {width: `${pullProgressPct}%`} : undefined}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Waiting for user to switch back from a-Shell mini (Home Screen PWA mode) */}
+        {!pullingState.active && pullingState.waitingReturn && (
+          <div className="mt-4 flex flex-col gap-2.5 rounded-xl border border-blue-200 bg-blue-50/60 px-4 py-3 text-xs text-blue-950 sm:flex-row sm:items-center sm:justify-between">
+            <span>
+              Downloading in a-Shell mini. Once finished, switch back here — it imports into your
+              Vault automatically.
+            </span>
+            <button
+              type="button"
+              onClick={onRetryPull}
+              className="min-h-[40px] shrink-0 rounded-lg bg-blue-700 px-3.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+            >
+              Import Now
+            </button>
+          </div>
+        )}
+
+        {/* Graceful fallback if iOS paused transfer before handoff */}
+        {!pullingState.active && pullingState.fallbackHint && (
+          <div className="mt-4 flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700 sm:flex-row sm:items-center sm:justify-between">
+            <span>{pullingState.fallbackHint}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="min-h-[40px] rounded-lg bg-slate-900 px-3.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap"
+              >
+                Pick from Files
+              </button>
+              <button
+                type="button"
+                onClick={onDismissPullHint}
+                aria-label="Dismiss message"
+                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Vault Media Library */}
       <section className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <h1 className="font-display text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-              Offline Vault
-            </h1>
-            <p className="mt-1 text-sm text-slate-600">
-              Stored locally on your device for zero-network playback and 1-tap export to iOS Files or iCloud Drive.
+            <h2 className="font-display text-lg font-bold tracking-tight text-slate-900">
+              Your Vault
+            </h2>
+            <p className="mt-0.5 text-sm text-slate-600">
+              Play saved videos and audio offline or export them to iCloud Drive and iOS Files.
             </p>
           </div>
           <div className="text-left sm:text-right font-mono tabular-nums">
-            <p className="text-sm font-semibold text-slate-900">
+            <p className="text-xs font-semibold text-slate-900">
               {items.length} {items.length === 1 ? 'file' : 'files'} · {formatBytes(totalSavedBytes)}
             </p>
-            <p className="mt-0.5 text-xs text-slate-500">
+            <p className="mt-0.5 text-[11px] text-slate-500">
               {storageInfo.quota > 0
                 ? `${formatBytes(storageInfo.usage)} of ${formatBytes(storageInfo.quota)} device quota`
-                : 'Local IndexedDB ready'}
+                : 'Offline storage ready'}
               {storageInfo.persisted ? ' · Persistent' : ''}
             </p>
           </div>
         </div>
 
-        {storageInfo.quota > 0 && (
-          <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+        {storageInfo.quota > 0 && items.length > 0 && (
+          <div className="mt-3.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
             <div
               className="h-full rounded-full bg-blue-700 transition-all duration-300"
               style={{width: `${quotaPct}%`}}
@@ -92,7 +400,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
           </div>
         )}
 
-        <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1 self-start">
             {(['all', 'video', 'audio'] as const).map((tab) => (
               <button
@@ -110,43 +418,34 @@ export const VaultView: React.FC<VaultViewProps> = ({
             ))}
           </div>
 
-          <div className="flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:items-center">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="video/*,audio/*,.mp4,.m4a,.mp3,.mov,.webm,.mkv,.aac,.wav"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files && e.target.files.length > 0) {
-                  void onImportLocalFiles(e.target.files);
-                  e.target.value = '';
-                }
-              }}
+          <div className="relative w-full sm:w-64">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <FolderInput className="h-4 w-4 text-blue-700" aria-hidden="true" />
-              <span>Import from a-Shell mini / Files</span>
-            </button>
-            <div className="relative w-full sm:w-56">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search saved media..."
-                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/70 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:bg-white focus:outline-none"
-              />
-            </div>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search your Vault..."
+              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/70 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:bg-white focus:outline-none"
+            />
           </div>
         </div>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="video/*,audio/*,.mp4,.m4a,.mp3,.mov,.webm,.mkv,.aac,.wav"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              void onImportLocalFiles(e.target.files);
+              e.target.value = '';
+            }
+          }}
+        />
       </section>
 
       {filteredItems.length === 0 ? (
@@ -154,112 +453,143 @@ export const VaultView: React.FC<VaultViewProps> = ({
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
             <HardDrive className="h-6 w-6" aria-hidden="true" />
           </div>
-          <h2 className="mt-4 font-display text-base font-bold text-slate-900">
-            {items.length === 0 ? 'No offline media saved yet' : 'No matching saved files'}
-          </h2>
+          <h3 className="mt-4 font-display text-base font-bold text-slate-900">
+            {items.length === 0 ? 'Your Vault is empty' : 'No matching files'}
+          </h3>
           <p className="mx-auto mt-1.5 max-w-sm text-sm text-slate-600">
             {items.length === 0
-              ? 'Fetch a URL using a-Shell mini or import downloads directly from your iOS Files app.'
+              ? 'Paste any video or audio URL above and tap Download to Vault.'
               : 'Try clearing your search or switching the media filter.'}
           </p>
           {items.length === 0 && (
             <button
               type="button"
-              onClick={onGoToFetch}
-              className="mt-5 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-blue-700 px-5 text-sm font-medium text-white transition-colors hover:bg-blue-800"
+              onClick={() => fileInputRef.current?.click()}
+              className="mt-4 text-xs font-medium text-blue-700 hover:underline"
             >
-              Fetch a Media URL
+              Or add an existing file from your iPhone
             </button>
           )}
         </section>
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {filteredItems.map((item) => (
-            <article
-              key={item.id}
-              className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5"
-            >
-              <div className="flex gap-3.5">
-                <button
-                  type="button"
-                  onClick={() => onPlay(item)}
-                  aria-label={`Play ${item.title}`}
-                  className="group relative h-20 w-28 shrink-0 overflow-hidden rounded-xl bg-slate-900 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
-                >
-                  {item.thumbnailDataUrl ? (
-                    <img
-                      src={item.thumbnailDataUrl}
-                      alt={item.title}
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center bg-slate-800 text-slate-300">
-                      {item.mode === 'video' ? (
-                        <Film className="h-6 w-6" aria-hidden="true" />
-                      ) : (
-                        <Music className="h-6 w-6" aria-hidden="true" />
-                      )}
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {filteredItems.map((item) => (
+              <article
+                key={item.id}
+                className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5"
+              >
+                <div className="flex gap-3.5">
+                  <button
+                    type="button"
+                    onClick={() => onPlay(item)}
+                    aria-label={`Play ${item.title}`}
+                    className="group relative h-20 w-28 shrink-0 overflow-hidden rounded-xl bg-slate-900 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                  >
+                    {item.thumbnailDataUrl ? (
+                      <img
+                        src={item.thumbnailDataUrl}
+                        alt={item.title}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center bg-slate-800 text-slate-300">
+                        {item.mode === 'video' ? (
+                          <Film className="h-6 w-6" aria-hidden="true" />
+                        ) : (
+                          <Music className="h-6 w-6" aria-hidden="true" />
+                        )}
+                      </div>
+                    )}
+                    <div className="absolute inset-0 flex items-center justify-center bg-slate-950/35 transition-colors group-hover:bg-slate-950/20">
+                      <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-slate-900 shadow-xs">
+                        <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                      </span>
                     </div>
-                  )}
-                  <div className="absolute inset-0 flex items-center justify-center bg-slate-950/35 transition-colors group-hover:bg-slate-950/20">
-                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-slate-900 shadow-xs">
-                      <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                    </span>
+                  </button>
+
+                  <div className="min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => onPlay(item)}
+                      className="text-left focus-visible:outline-2 focus-visible:outline-blue-700"
+                    >
+                      <h3 className="line-clamp-2 font-display text-sm font-bold leading-snug text-slate-900 hover:text-blue-700">
+                        {item.title}
+                      </h3>
+                    </button>
+                    <p className="mt-1 truncate text-xs text-slate-500">{item.uploader}</p>
+                    <p className="mt-1 font-mono text-xs text-slate-500 tabular-nums">
+                      {item.ext.toUpperCase()} · {formatBytes(item.size)}
+                      {item.durationString ? ` · ${item.durationString}` : ''}
+                      {item.savedAt ? ` · ${formatSavedDate(item.savedAt)}` : ''}
+                    </p>
                   </div>
-                </button>
-
-                <div className="min-w-0 flex-1">
-                  <button
-                    type="button"
-                    onClick={() => onPlay(item)}
-                    className="text-left focus-visible:outline-2 focus-visible:outline-blue-700"
-                  >
-                    <h3 className="line-clamp-2 font-display text-sm font-bold leading-snug text-slate-900 hover:text-blue-700">
-                      {item.title}
-                    </h3>
-                  </button>
-                  <p className="mt-1 truncate text-xs text-slate-500">
-                    {item.uploader} · {item.extractor}
-                  </p>
-                  <p className="mt-1 font-mono text-xs text-slate-500 tabular-nums">
-                    {item.ext.toUpperCase()} · {formatBytes(item.size)} · {item.durationString}
-                    {item.savedAt ? ` · ${formatSavedDate(item.savedAt)}` : ''}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onPlay(item)}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
-                  >
-                    <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                    <span>Play</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void onExportFiles(item)}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap"
-                  >
-                    <Share2 className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
-                    <span>Save to Files / Cloud</span>
-                  </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onRequestDelete(item)}
-                  aria-label={`Delete ${item.title} from local storage`}
-                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-red-50 hover:text-red-700"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-            </article>
-          ))}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onPlay(item)}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                      <span>Play</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onExportFiles(item)}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <Share2 className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
+                      <span>Save to Files / Cloud</span>
+                    </button>
+                    {isSafeHttpUrl(item.directStreamUrl) && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyDirectUrl(item.id, item.directStreamUrl!)}
+                        aria-label="Copy direct stream URL"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
+                      >
+                        {copiedItemId === item.id ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                            <span>Copied URL</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                            <span>Direct URL</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onRequestDelete(item)}
+                    aria-label={`Delete ${item.title}`}
+                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-red-50 hover:text-red-700"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+
+          <div className="text-center">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="text-xs font-medium text-slate-500 hover:text-blue-700 hover:underline"
+            >
+              Add an existing file from your iPhone
+            </button>
+          </div>
         </div>
       )}
     </div>

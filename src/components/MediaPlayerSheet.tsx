@@ -21,7 +21,7 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
 
   useEffect(() => {
-    if (!item) {
+    if (!item || !item.blob) {
       setObjectUrl(null);
       return;
     }

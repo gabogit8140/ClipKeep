@@ -1,39 +1,5 @@
 export type MediaMode = 'video' | 'audio';
-export type AudioFormat = 'm4a' | 'mp3';
-
-export interface DirectFormatOption {
-  formatId: string;
-  ext: string;
-  resolution: string;
-  fps: number | null;
-  vcodec: string;
-  acodec: string;
-  filesize: number | null;
-  tbr: number | null;
-  directUrl: string | null;
-  hasVideo: boolean;
-  hasAudio: boolean;
-  isProgressive: boolean;
-  label: string;
-}
-
-export interface InspectedMedia {
-  id: string;
-  title: string;
-  uploader: string;
-  duration: number | null;
-  durationString: string;
-  thumbnail: string | null;
-  extractor: string;
-  webpageUrl: string;
-  uploadDate: string | null;
-  viewCount: number | null;
-  description: string;
-  directVideoUrl: string | null;
-  directAudioUrl: string | null;
-  videoFormats: DirectFormatOption[];
-  audioFormats: DirectFormatOption[];
-}
+export type VideoQuality = 'best' | '1080' | '720' | '480';
 
 export interface OfflineMediaItem {
   id: string;

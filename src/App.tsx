@@ -1,43 +1,41 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Download, HardDrive, Terminal} from 'lucide-react';
+import {HardDrive, Zap} from 'lucide-react';
 import {ConfirmDialog} from './components/ConfirmDialog';
-import {FetchView} from './components/FetchView';
 import {IOSSetupView} from './components/IOSSetupView';
 import {MediaPlayerSheet} from './components/MediaPlayerSheet';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {VaultView} from './components/VaultView';
-import {useAShellBridge} from './hooks/useAShellBridge';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
+import {useShortcutSetup} from './hooks/useShortcutSetup';
 import {
   deleteVaultItem,
   exportMediaToFiles,
-  fetchThumbnailDataUrl,
   getStorageEstimate,
   listVaultItems,
   saveMediaToVault,
 } from './services/offlineVault';
-import type {
-  AudioFormat,
-  InspectedMedia,
-  MediaMode,
-  OfflineMediaItem,
-} from './types/media';
-import {apiUrl} from './utils/api';
-import {extractFirstUrl} from './utils/format';
+import type {MediaMode, OfflineMediaItem} from './types/media';
+import {HANDOFF_PULL_URL} from './utils/api';
+import {extractFirstUrl, isSafeHttpUrl} from './utils/format';
 
-type TabKey = 'fetch' | 'vault' | 'ios';
+type TabKey = 'vault' | 'setup';
+
+function decodeHeader(headers: Headers, name: string, fallback = ''): string {
+  const raw = headers.get(name);
+  if (!raw) return fallback;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
 
 export default function App() {
   const isOnline = useOnlineStatus();
-  const bridge = useAShellBridge();
-  const [activeTab, setActiveTab] = useState<TabKey>('fetch');
+  const shortcutSetup = useShortcutSetup();
+  const [activeTab, setActiveTab] = useState<TabKey>('vault');
   const [sharedInitialUrl, setSharedInitialUrl] = useState('');
-  const [incomingDirectMedia, setIncomingDirectMedia] = useState<{
-    url: string;
-    title?: string;
-    mode?: MediaMode;
-  } | null>(null);
 
   const [vaultItems, setVaultItems] = useState<OfflineMediaItem[]>([]);
   const [storageInfo, setStorageInfo] = useState({usage: 0, quota: 0, persisted: false});
@@ -46,23 +44,30 @@ export default function App() {
   const [pendingDeleteItem, setPendingDeleteItem] = useState<OfflineMediaItem | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const wasVerifiedRef = useRef<boolean>(Boolean(bridge.setupRecord));
+
+  const [pullingState, setPullingState] = useState<{
+    active: boolean;
+    loaded: number;
+    total: number | null;
+    waitingReturn: boolean;
+    fallbackHint: string | null;
+  }>({
+    active: false,
+    loaded: 0,
+    total: null,
+    waitingReturn: false,
+    fallbackHint: null,
+  });
+
+  const awaitingReturnRef = useRef(false);
+  const pullInFlightRef = useRef(false);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
     window.setTimeout(() => {
       setToast((current) => (current === message ? null : current));
-    }, 3800);
+    }, 4000);
   }, []);
-
-  useEffect(() => {
-    if (!wasVerifiedRef.current && bridge.setupRecord) {
-      wasVerifiedRef.current = true;
-      showToast('a-Shell mini setup verified — ready to extract media.');
-    } else if (!bridge.setupRecord) {
-      wasVerifiedRef.current = false;
-    }
-  }, [bridge.setupRecord, showToast]);
 
   const refreshVault = useCallback(async () => {
     try {
@@ -74,128 +79,170 @@ export default function App() {
     }
   }, []);
 
-  // Read ?url=, ?text=, or ?directUrl= from iOS Shortcuts / a-Shell mini on launch
+  const pullDownloadedFile = useCallback(
+    async (showFallbackOnMiss: boolean) => {
+      if (pullInFlightRef.current) return;
+      pullInFlightRef.current = true;
+      setPullingState((prev) => ({
+        ...prev,
+        active: true,
+        loaded: 0,
+        total: null,
+        fallbackHint: null,
+      }));
+
+      try {
+        const res = await fetch(HANDOFF_PULL_URL, {cache: 'no-store'});
+        if (!res.ok) {
+          throw new Error('Transfer unavailable');
+        }
+
+        const totalHeader = res.headers.get('Content-Length');
+        const totalBytes = totalHeader ? Number(totalHeader) : null;
+        const mode: MediaMode =
+          decodeHeader(res.headers, 'X-Media-Mode', 'video') === 'audio' ? 'audio' : 'video';
+        const ext = decodeHeader(res.headers, 'X-Media-Ext', mode === 'audio' ? 'm4a' : 'mp4');
+        const title = decodeHeader(res.headers, 'X-Media-Title', 'Downloaded Media');
+        const uploader = decodeHeader(res.headers, 'X-Media-Uploader', 'a-Shell mini');
+        const durationString = decodeHeader(res.headers, 'X-Media-Duration', '');
+        const filename = decodeHeader(res.headers, 'X-Media-Filename', `${title}.${ext}`);
+        const mimeType =
+          decodeHeader(res.headers, 'X-Media-Mime') ||
+          res.headers.get('Content-Type')?.split(';')[0] ||
+          (mode === 'audio' ? 'audio/mp4' : 'video/mp4');
+        const directUrlRaw = decodeHeader(res.headers, 'X-Media-Direct-Url', '');
+        const sourceUrlRaw = decodeHeader(res.headers, 'X-Media-Source-Url', '');
+
+        let blob: Blob;
+        if (res.body) {
+          const reader = res.body.getReader();
+          const chunks: BlobPart[] = [];
+          let loaded = 0;
+          while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              loaded += value.byteLength;
+              setPullingState((prev) => ({...prev, loaded, total: totalBytes}));
+            }
+          }
+          blob = new Blob(chunks, {type: mimeType});
+        } else {
+          blob = await res.blob();
+          setPullingState((prev) => ({...prev, loaded: blob.size, total: blob.size}));
+        }
+
+        const item: OfflineMediaItem = {
+          id: `vault-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          title,
+          uploader,
+          extractor: 'a-Shell mini',
+          sourceUrl: isSafeHttpUrl(sourceUrlRaw) ? sourceUrlRaw : '',
+          directStreamUrl: isSafeHttpUrl(directUrlRaw) ? directUrlRaw : null,
+          mode,
+          ext,
+          mimeType,
+          filename,
+          size: blob.size,
+          duration: null,
+          durationString: durationString || 'Offline',
+          thumbnailDataUrl: null,
+          savedAt: Date.now(),
+          blob,
+        };
+
+        await saveMediaToVault(item);
+        await refreshVault();
+
+        if (!shortcutSetup.setupRecord) {
+          shortcutSetup.markVerified();
+        }
+
+        awaitingReturnRef.current = false;
+        setPullingState({
+          active: false,
+          loaded: 0,
+          total: null,
+          waitingReturn: false,
+          fallbackHint: null,
+        });
+        showToast(`Saved "${title}" to your Vault.`);
+      } catch {
+        setPullingState((prev) => ({
+          active: false,
+          loaded: 0,
+          total: null,
+          waitingReturn: showFallbackOnMiss ? false : prev.waitingReturn,
+          fallbackHint: showFallbackOnMiss
+            ? 'Automatic handoff timed out. Your downloaded file is still in Files → On My iPhone → a-Shell mini.'
+            : null,
+        }));
+      } finally {
+        pullInFlightRef.current = false;
+      }
+    },
+    [refreshVault, shortcutSetup, showToast],
+  );
+
+  // Handle callback URLs from Apple Shortcut / a-Shell mini and Safari Share Sheet
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const directUrlParam = params.get('directUrl');
-    if (directUrlParam && /^https?:\/\//i.test(directUrlParam.trim())) {
-      const modeParam = params.get('mode') === 'audio' ? 'audio' : 'video';
-      setIncomingDirectMedia({
-        url: directUrlParam.trim(),
-        title: params.get('title') || undefined,
-        mode: modeParam,
-      });
-      setActiveTab('fetch');
+
+    if (params.get('setupVerified') === '1') {
+      const ytdlpVersion = params.get('ytdlp') || 'ready';
+      shortcutSetup.markVerified(ytdlpVersion);
+      setActiveTab('setup');
+      showToast(`Shortcut verified — yt-dlp ${ytdlpVersion} is ready.`);
       window.history.replaceState({}, '', window.location.pathname);
+      return;
+    }
+
+    if (params.get('pull') === '1') {
+      setActiveTab('vault');
+      window.history.replaceState({}, '', window.location.pathname);
+      void pullDownloadedFile(true);
       return;
     }
 
     const incoming = params.get('url') || params.get('text') || '';
     const extracted = incoming ? extractFirstUrl(incoming) : '';
-    if (extracted && /^https?:\/\//i.test(extracted)) {
+    if (extracted && isSafeHttpUrl(extracted)) {
       setSharedInitialUrl(extracted);
-      setActiveTab('fetch');
+      setActiveTab('vault');
       window.history.replaceState({}, '', window.location.pathname);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Pull automatically ONLY when returning from a download the user just started
+  useEffect(() => {
+    const handleReturn = () => {
+      if (document.visibilityState === 'visible' && awaitingReturnRef.current) {
+        void pullDownloadedFile(false);
+      }
+    };
+    window.addEventListener('focus', handleReturn);
+    document.addEventListener('visibilitychange', handleReturn);
+    return () => {
+      window.removeEventListener('focus', handleReturn);
+      document.removeEventListener('visibilitychange', handleReturn);
+    };
+  }, [pullDownloadedFile]);
 
   useEffect(() => {
     void refreshVault();
   }, [refreshVault]);
 
-  const handleSaveLocal = async (params: {
-    media: InspectedMedia;
-    mode: MediaMode;
-    formatId?: string;
-    audioFormat: AudioFormat;
-    directStreamUrl: string | null;
-    exportImmediately?: boolean;
-    onProgress: (loaded: number, total: number | null) => void;
-  }): Promise<OfflineMediaItem> => {
-    const res = await fetch(apiUrl('/api/ytdlp/download'), {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        url: params.media.webpageUrl,
-        mode: params.mode,
-        formatId: params.formatId,
-        audioFormat: params.audioFormat,
-        title: params.media.title,
-      }),
+  const handleStartDownloadToVault = () => {
+    awaitingReturnRef.current = true;
+    setPullingState({
+      active: false,
+      loaded: 0,
+      total: null,
+      waitingReturn: true,
+      fallbackHint: null,
     });
-
-    if (!res.ok) {
-      let errMessage = 'Download failed.';
-      try {
-        const errBody = (await res.json()) as {error?: string};
-        if (errBody.error) errMessage = errBody.error;
-      } catch {
-        // non-JSON response
-      }
-      throw new Error(errMessage);
-    }
-
-    const totalHeader = res.headers.get('Content-Length');
-    const totalBytes = totalHeader ? Number(totalHeader) : null;
-    const ext = res.headers.get('X-Media-Ext') || (params.mode === 'audio' ? params.audioFormat : 'mp4');
-    const mimeType =
-      res.headers.get('X-Media-Mime') ||
-      res.headers.get('Content-Type') ||
-      (params.mode === 'audio' ? 'audio/mp4' : 'video/mp4');
-    const encodedName = res.headers.get('X-Media-Filename');
-    const filename = encodedName
-      ? decodeURIComponent(encodedName)
-      : `${params.media.title.slice(0, 80)}.${ext}`;
-
-    let blob: Blob;
-    if (res.body) {
-      const reader = res.body.getReader();
-      const chunks: BlobPart[] = [];
-      let loaded = 0;
-      while (true) {
-        const {done, value} = await reader.read();
-        if (done) break;
-        if (value) {
-          chunks.push(value);
-          loaded += value.byteLength;
-          params.onProgress(loaded, totalBytes);
-        }
-      }
-      blob = new Blob(chunks, {type: mimeType});
-    } else {
-      blob = await res.blob();
-      params.onProgress(blob.size, blob.size);
-    }
-
-    const thumbnailDataUrl = await fetchThumbnailDataUrl(params.media.thumbnail);
-
-    const item: OfflineMediaItem = {
-      id: `${params.media.id}-${params.mode}-${Date.now()}`,
-      title: params.media.title,
-      uploader: params.media.uploader,
-      extractor: params.media.extractor,
-      sourceUrl: params.media.webpageUrl,
-      directStreamUrl: params.directStreamUrl,
-      mode: params.mode,
-      ext,
-      mimeType,
-      filename,
-      size: blob.size,
-      duration: params.media.duration,
-      durationString: params.media.durationString,
-      thumbnailDataUrl,
-      savedAt: Date.now(),
-      blob,
-    };
-
-    await saveMediaToVault(item);
-    await refreshVault();
-
-    if (params.exportImmediately) {
-      await exportMediaToFiles(item);
-    }
-
-    return item;
   };
 
   const handleExportFiles = async (item: OfflineMediaItem) => {
@@ -216,7 +263,7 @@ export default function App() {
         setPlayingItem(null);
       }
       await refreshVault();
-      showToast(`Removed "${pendingDeleteItem.title}" from local storage.`);
+      showToast(`Removed "${pendingDeleteItem.title}" from Vault.`);
       setPendingDeleteItem(null);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to delete file.');
@@ -229,15 +276,20 @@ export default function App() {
     let importedCount = 0;
     for (const file of Array.from(files)) {
       const extMatch = file.name.match(/\.([a-zA-Z0-9]+)$/);
-      const ext = extMatch ? extMatch[1].toLowerCase() : file.type.startsWith('audio/') ? 'm4a' : 'mp4';
+      const ext = extMatch
+        ? extMatch[1].toLowerCase()
+        : file.type.startsWith('audio/')
+          ? 'm4a'
+          : 'mp4';
       const isAudio =
-        file.type.startsWith('audio/') || ['m4a', 'mp3', 'aac', 'wav', 'ogg', 'opus', 'flac'].includes(ext);
+        file.type.startsWith('audio/') ||
+        ['m4a', 'mp3', 'aac', 'wav', 'ogg', 'opus', 'flac'].includes(ext);
       const cleanTitle = file.name.replace(/\.[^.]+$/, '') || 'Imported Media';
 
       const offlineItem: OfflineMediaItem = {
         id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         title: cleanTitle,
-        uploader: 'a-Shell mini / Files',
+        uploader: 'Saved from iPhone',
         extractor: 'Local File',
         sourceUrl: '',
         directStreamUrl: null,
@@ -247,7 +299,7 @@ export default function App() {
         filename: file.name,
         size: file.size,
         duration: null,
-        durationString: 'Imported',
+        durationString: 'Offline',
         thumbnailDataUrl: null,
         savedAt: Date.now(),
         blob: file,
@@ -256,27 +308,39 @@ export default function App() {
       importedCount += 1;
     }
     if (importedCount > 0) {
+      awaitingReturnRef.current = false;
+      setPullingState({
+        active: false,
+        loaded: 0,
+        total: null,
+        waitingReturn: false,
+        fallbackHint: null,
+      });
       await refreshVault();
       showToast(
-        `Imported ${importedCount} ${importedCount === 1 ? 'file' : 'files'} into Offline Vault.`,
+        `Added ${importedCount} ${importedCount === 1 ? 'file' : 'files'} to your Vault.`,
       );
     }
   };
 
-  const navItems: {key: TabKey; label: string; mobileLabel: string; icon: React.ComponentType<{className?: string}>}[] = [
-    {key: 'fetch', label: 'Fetch', mobileLabel: 'Fetch', icon: Download},
-    {key: 'vault', label: 'Offline Vault', mobileLabel: 'Vault', icon: HardDrive},
-    {key: 'ios', label: 'a-Shell Setup', mobileLabel: 'Setup', icon: Terminal},
+  const navItems: {
+    key: TabKey;
+    label: string;
+    mobileLabel: string;
+    icon: React.ComponentType<{className?: string}>;
+  }[] = [
+    {key: 'vault', label: 'Vault', mobileLabel: 'Vault', icon: HardDrive},
+    {key: 'setup', label: 'Shortcut Setup', mobileLabel: 'Setup', icon: Zap},
   ];
 
   return (
     <div className="min-h-dvh bg-[#F5F6F8] text-slate-900">
-      {/* Top Bar — 3-Zone Contract on Desktop, Compact App Bar on Mobile */}
+      {/* Top Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md pt-safe">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-8 px-4 sm:px-6 lg:h-16 lg:px-8">
           <button
             type="button"
-            onClick={() => setActiveTab('fetch')}
+            onClick={() => setActiveTab('vault')}
             className="font-display text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
             Clipkeep
@@ -314,33 +378,39 @@ export default function App() {
 
       {/* Main Content */}
       <main className="mx-auto max-w-6xl px-4 pb-24 pt-5 sm:px-6 sm:pt-7 lg:px-8 lg:pb-12 lg:pt-8">
-        {activeTab === 'fetch' && (
-          <FetchView
-            isOnline={isOnline}
-            bridge={bridge}
-            initialUrl={sharedInitialUrl}
-            incomingDirectMedia={incomingDirectMedia}
-            onGoToIOSSetup={() => setActiveTab('ios')}
-            onSaveLocal={handleSaveLocal}
-            onPlaySavedItem={(item) => setPlayingItem(item)}
-            onGoToVault={() => setActiveTab('vault')}
-          />
-        )}
-
         {activeTab === 'vault' && (
           <VaultView
+            isOnline={isOnline}
+            shortcutSetup={shortcutSetup}
+            initialUrl={sharedInitialUrl}
             items={vaultItems}
             storageInfo={storageInfo}
+            pullingState={pullingState}
+            onStartDownloadToVault={handleStartDownloadToVault}
+            onRetryPull={() => void pullDownloadedFile(true)}
+            onDismissPullHint={() => {
+              awaitingReturnRef.current = false;
+              setPullingState({
+                active: false,
+                loaded: 0,
+                total: null,
+                waitingReturn: false,
+                fallbackHint: null,
+              });
+            }}
             onPlay={(item) => setPlayingItem(item)}
             onExportFiles={handleExportFiles}
             onRequestDelete={(item) => setPendingDeleteItem(item)}
             onImportLocalFiles={handleImportLocalFiles}
-            onGoToFetch={() => setActiveTab('fetch')}
+            onGoToSetup={() => setActiveTab('setup')}
           />
         )}
 
-        {activeTab === 'ios' && (
-          <IOSSetupView bridge={bridge} onGoToFetch={() => setActiveTab('fetch')} />
+        {activeTab === 'setup' && (
+          <IOSSetupView
+            shortcutSetup={shortcutSetup}
+            onGoToVault={() => setActiveTab('vault')}
+          />
         )}
       </main>
 
@@ -349,7 +419,7 @@ export default function App() {
         aria-label="Mobile navigation"
         className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/90 bg-white/95 backdrop-blur-md pb-safe lg:hidden"
       >
-        <div className="mx-auto grid h-16 max-w-lg grid-cols-3 items-center">
+        <div className="mx-auto grid h-16 max-w-lg grid-cols-2 items-center">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.key;
@@ -393,13 +463,13 @@ export default function App() {
 
       <ConfirmDialog
         open={Boolean(pendingDeleteItem)}
-        title="Delete offline file?"
+        title="Delete file from Vault?"
         description={
           pendingDeleteItem
-            ? `Remove "${pendingDeleteItem.title}" from your local device storage? You can download it again later if needed.`
+            ? `Remove "${pendingDeleteItem.title}" from your local Vault storage?`
             : ''
         }
-        confirmLabel="Delete Local File"
+        confirmLabel="Delete File"
         busy={confirmBusy}
         onConfirm={() => void handleConfirmDelete()}
         onCancel={() => {

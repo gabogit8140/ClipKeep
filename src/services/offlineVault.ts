@@ -1,7 +1,6 @@
 import {openDB} from 'idb';
 import type {IDBPDatabase} from 'idb';
 import type {OfflineMediaItem} from '../types/media';
-import {apiUrl} from '../utils/api';
 
 const DB_NAME = 'clipkeep-offline-vault';
 const DB_VERSION = 1;
@@ -70,24 +69,10 @@ export async function deleteVaultItem(id: string): Promise<void> {
   await db.delete(STORE_NAME, id);
 }
 
-export async function fetchThumbnailDataUrl(thumbnailUrl: string | null): Promise<string | null> {
-  if (!thumbnailUrl) return null;
-  try {
-    const res = await fetch(apiUrl(`/api/thumbnail?url=${encodeURIComponent(thumbnailUrl)}`));
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    return await new Promise<string | null>((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return null;
-  }
-}
-
 export async function exportMediaToFiles(item: OfflineMediaItem): Promise<'shared' | 'downloaded'> {
+  if (!item.blob) {
+    throw new Error('Link the downloaded file from iOS Files first to share or export it.');
+  }
   const file = new File([item.blob], item.filename, {type: item.mimeType});
 
   if (

@@ -5,27 +5,24 @@
 <h1 align="center">Clipkeep</h1>
 
 <p align="center">
-  A static iOS PWA hosted on <strong>GitHub Pages</strong> that runs <code>yt-dlp</code> locally on your iPhone or iPad via <strong>a-Shell mini</strong> — no external server, no cloud sign-in, and no environment variables.
+  A static iOS PWA hosted on <strong>GitHub Pages</strong> that runs <code>yt-dlp</code> on demand via Apple Shortcuts and <strong>a-Shell mini</strong>, saves downloaded videos and audio straight into your offline Vault, and exits immediately — nothing runs in the background.
 </p>
 
 ## Live GitHub Pages URL
 
 - **GitHub Pages App:** https://gabogit8140.github.io/ClipKeep/
 
-## How to Use on iPhone / iPad with a-Shell mini
+## Setup on iPhone / iPad (15 seconds, one time)
 
-### Option 1 — Live a-Shell mini Bridge (Full In-App Experience)
+1. Open Apple **Shortcuts**, create a shortcut named **`Clipkeep a-Shell`**, add **a-Shell mini → Execute Command**, and set **Command** to **Shortcut Input**.
+2. Open https://gabogit8140.github.io/ClipKeep/, go to **Shortcut Setup**, and tap **Install yt-dlp & Verify Shortcut**.
+3. Clipkeep installs `yt-dlp`, marks setup complete once and for all, and exits immediately.
 
-1. Open **Clipkeep** at https://gabogit8140.github.io/ClipKeep/, go to **a-Shell Setup**, and tap **Set Up & Open a-Shell mini** (or run this single command once inside a-Shell mini):
-   ```bash
-   python3 -c "(__import__('urllib.request').request.urlretrieve('https://gabogit8140.github.io/ClipKeep/clipkeep_bridge.py','clipkeep_bridge.py'),__import__('runpy').run_path('clipkeep_bridge.py',run_name='__main__'))"
-   ```
-2. Switch back to **Clipkeep** — it automatically verifies setup and connects privately over loopback (`http://127.0.0.1:8787`) to inspect links, display direct video/audio stream URLs, save files to your local **Offline Vault**, and export to **iOS Files** (including iCloud Drive or any cloud drive in the Files app).
+## How to Use
 
-### Option 2 — Apple Shortcut + a-Shell mini Execute Command
-
-1. In Apple **Shortcuts**, create a shortcut named **`Clipkeep a-Shell`** with one action: a-Shell mini's native **Execute Command** taking *Shortcut Input*.
-2. Paste any link in Clipkeep and tap **Run in a-Shell mini Shortcut** — media downloads straight into **Files → On My iPhone → a-Shell mini**, and can be imported into Clipkeep's **Offline Vault** anytime.
+1. Paste any video or audio URL on the **Vault** page, pick **Video** or **Audio**, and tap **Download to Vault**.
+2. a-Shell mini downloads the media via `yt-dlp`, automatically hands the file straight into Clipkeep's offline **Vault** (and also keeps a copy in **Files → On My iPhone → a-Shell mini**), and exits immediately.
+3. Play saved videos and audio offline inside **Your Vault**, copy their direct stream URL, or export them to **iCloud Drive / iOS Files**.
 
 ## Automatic GitHub Pages Deployment
 
@@ -33,11 +30,4 @@ The workflow at `.github/workflows/deploy-pages.yml` builds and publishes Clipke
 
 1. Push this repository to GitHub (`main` branch).
 2. Open **Settings → Pages** and set **Source** to **GitHub Actions**.
-3. Push to `main` (or trigger **Actions → Deploy Clipkeep to GitHub Pages → Run workflow**).
-
-## Local Development
-
-```bash
-npm install
-npm run dev
-```
+3. Push to `main` (or trigger **Actions → Deploy Clipkeep to GitHub Pages**).

@@ -1,0 +1,6 @@
+{
+  "name": "PocketReel",
+  "description": "An iOS-ready offline media PWA powered by yt-dlp to extract direct video and audio URLs and save media to local storage or Google Drive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

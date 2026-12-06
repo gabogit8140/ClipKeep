@@ -1,11 +1,43 @@
-<div align="center">
+<p align="center">
+  <img src="public/apple-touch-icon.png" alt="Clipkeep App Icon" width="120" height="120" style="border-radius: 26px;" />
+</p>
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+<h1 align="center">Clipkeep</h1>
 
-  <h1>Built with AI Studio</h2>
+<p align="center">
+  A static iOS PWA hosted on <strong>GitHub Pages</strong> that runs <code>yt-dlp</code> locally on your iPhone or iPad via <strong>a-Shell mini</strong> — no external server, no cloud sign-in, and no environment variables.
+</p>
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Live GitHub Pages URL
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+- **GitHub Pages App:** https://gabogit8140.github.io/clipkeep/
 
-</div>
+## How to Use on iPhone / iPad with a-Shell mini
+
+### Option 1 — Live a-Shell mini Bridge (Full In-App Experience)
+
+1. Open **Clipkeep** at https://gabogit8140.github.io/clipkeep/, go to **a-Shell Setup**, and tap **Set Up & Open a-Shell mini** (or run once inside a-Shell mini):
+   ```bash
+   curl -fsSL "https://gabogit8140.github.io/clipkeep/clipkeep_bridge.py" -o clipkeep_bridge.py && pip install -U yt-dlp && python3 clipkeep_bridge.py
+   ```
+2. Switch back to **Clipkeep** — it automatically verifies setup and connects privately over loopback (`http://127.0.0.1:8787`) to inspect links, display direct video/audio stream URLs, save files to your local **Offline Vault**, and export to **iOS Files** (including iCloud Drive or any cloud drive in the Files app).
+
+### Option 2 — Apple Shortcut + a-Shell mini Execute Command
+
+1. In Apple **Shortcuts**, create a shortcut named **`Clipkeep a-Shell`** with one action: a-Shell mini's native **Execute Command** taking *Shortcut Input*.
+2. Paste any link in Clipkeep and tap **Run in a-Shell mini Shortcut** — media downloads straight into **Files → On My iPhone → a-Shell mini**, and can be imported into Clipkeep's **Offline Vault** anytime.
+
+## Automatic GitHub Pages Deployment
+
+The workflow at `.github/workflows/deploy-pages.yml` builds and publishes Clipkeep automatically on every push to `main` with **zero environment variables**:
+
+1. Push this repository to GitHub (`main` branch).
+2. Open **Settings → Pages** and set **Source** to **GitHub Actions**.
+3. Push to `main` (or trigger **Actions → Deploy Clipkeep to GitHub Pages → Run workflow**).
+
+## Local Development
+
+```bash
+npm install
+npm run dev
+```

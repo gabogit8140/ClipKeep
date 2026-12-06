@@ -31,7 +31,7 @@ export function getGitHubPagesBaseUrl(): string {
       : window.location.pathname.replace(/[^/]*$/, '');
     return `${window.location.origin}${dir}`;
   }
-  return 'https://gabogit8140.github.io/clipkeep/';
+  return 'https://gabogit8140.github.io/ClipKeep/';
 }
 
 export function buildAShellSetupCommand(): string {

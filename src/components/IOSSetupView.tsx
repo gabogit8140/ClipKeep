@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  Cloud,
   Copy,
   Play,
   PlusSquare,
@@ -29,7 +30,6 @@ export const IOSSetupView: React.FC<IOSSetupViewProps> = ({shortcutSetup, onGoTo
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const githubPagesBase = getGitHubPagesBaseUrl();
-  const shortcutTemplate = `${githubPagesBase}?url=`;
   const verifyShortcutUrl = buildAShellShortcutUrl(buildAShellVerifyCommand());
   const {setupRecord, resetSetup} = shortcutSetup;
 
@@ -291,47 +291,39 @@ export const IOSSetupView: React.FC<IOSSetupViewProps> = ({shortcutSetup, onGoTo
         <section className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 lg:col-span-6">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-900">
-              <Zap className="h-5 w-5" aria-hidden="true" />
+              <Cloud className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
               <h2 className="font-display text-lg font-bold text-slate-900">
-                Send Links from Safari Share Sheet
+                Sync Between iPhone &amp; iPad
               </h2>
               <p className="text-xs text-slate-500">
-                Open any shared video or audio link directly in Clipkeep
+                Browser Vault storage is local to each device — use iCloud Drive to share files
               </p>
             </div>
           </div>
 
-          <p className="mt-4 text-sm leading-relaxed text-slate-600">
-            Clipkeep automatically pre-fills any video or audio link passed via{' '}
-            <code className="font-mono text-xs text-slate-900">?url=</code> so you can tap{' '}
-            <strong>Download to Vault</strong> right away:
-          </p>
-
-          <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-            <p className="text-xs font-medium text-slate-500">GitHub Pages Share URL Prefix</p>
-            <p className="mt-1 break-all font-mono text-xs text-slate-900 select-all">
-              {shortcutTemplate}
-            </p>
-            <button
-              type="button"
-              onClick={() => void copyText('share-prefix', shortcutTemplate)}
-              className="mt-3 inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50"
-            >
-              {copiedId === 'share-prefix' ? (
-                <>
-                  <Check className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-                  <span>Copied URL Prefix</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-4 w-4 text-slate-600" aria-hidden="true" />
-                  <span>Copy URL Prefix</span>
-                </>
-              )}
-            </button>
-          </div>
+          <ol className="mt-5 space-y-4 text-sm text-slate-700">
+            <li className="flex items-start gap-3">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 font-mono text-xs font-semibold text-slate-900">
+                1
+              </span>
+              <p className="pt-0.5 leading-relaxed">
+                On any saved item in your Vault, tap <strong>Save to Files / Cloud</strong> and
+                choose <strong>Save to Files → iCloud Drive → Clipkeep</strong>.
+              </p>
+            </li>
+            <li className="flex items-start gap-3">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 font-mono text-xs font-semibold text-slate-900">
+                2
+              </span>
+              <p className="pt-0.5 leading-relaxed">
+                On your iPad (or second iPhone), open Clipkeep and tap{' '}
+                <strong>Add a file from iCloud Drive or Device</strong> to bring it into that
+                device&apos;s Vault with full offline playback and resume memory.
+              </p>
+            </li>
+          </ol>
         </section>
       </div>
     </div>

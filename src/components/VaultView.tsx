@@ -499,7 +499,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
               onClick={() => localFileInputRef.current?.click()}
               className="mt-4 text-xs font-medium text-blue-700 hover:underline"
             >
-              Or add an existing file from your iPhone
+              Or add a file from iCloud Drive or Device
             </button>
           )}
         </section>
@@ -624,7 +624,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
               onClick={() => localFileInputRef.current?.click()}
               className="text-xs font-medium text-slate-500 hover:text-blue-700 hover:underline"
             >
-              Add an existing file from your iPhone
+              Add a file from iCloud Drive or Device
             </button>
           </div>
         </div>

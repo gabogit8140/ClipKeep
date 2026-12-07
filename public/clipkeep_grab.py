@@ -3,19 +3,17 @@
 Clipkeep One-Shot Media Downloader for a-Shell mini (iPhone / iPad)
 
 Runs ONLY when triggered by the "Clipkeep a-Shell" Apple Shortcut:
-  1. Downloads the requested video/audio via yt-dlp into a temporary folder
-  2. Serves that single file once on 127.0.0.1:8787 so Clipkeep moves it
-     straight into its Offline Vault
-  3. Immediately deletes the temporary file after transfer and exits —
-     only ONE copy exists on the device (inside Clipkeep Vault) and
-     nothing stays running in the background.
+  1. Downloads the requested video/audio via yt-dlp into ~/Documents/Clipkeep_Inbox
+  2. Returns to Clipkeep with the file metadata so you can move it straight
+     into Clipkeep's Offline Vault (no local HTTP server, no mixed-content
+     blocks, and nothing left running in the background)
+  3. Clipkeep then removes the temporary copy from Clipkeep_Inbox so only
+     ONE copy remains on your device.
 """
 
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Optional
-from urllib.parse import quote, unquote, urlparse
+from typing import Optional, Tuple
+from urllib.parse import quote, unquote, urlencode, urlparse
 import importlib
-import mimetypes
 import os
 import re
 import runpy
@@ -23,17 +21,9 @@ import shutil
 import site
 import sys
 import tempfile
-import threading
 import webbrowser
 
-HOST = "127.0.0.1"
-PORT = 8787
-HANDOFF_TIMEOUT_SECONDS = 120.0
-ALLOWED_ORIGIN_RE = re.compile(
-    r"^https://[a-z0-9-]+\.github\.io$|"
-    r"^http://(localhost|127\.0\.0\.1)(:\d+)?$",
-    re.IGNORECASE,
-)
+INBOX_DIR = os.path.join(os.path.expanduser("~/Documents"), "Clipkeep_Inbox")
 
 
 def ensure_yt_dlp():
@@ -83,119 +73,9 @@ def get_format_selector(mode: str, quality: str) -> str:
 
 def sanitize_filename(name: str, ext: str) -> str:
     clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", name or "clipkeep-media")
-    clean = re.sub(r"\s+", " ", clean).strip()[:80] or "clipkeep-media"
+    clean = re.sub(r"\s+", " ", clean).strip()[:75] or "clipkeep-media"
     clean_ext = re.sub(r"[^a-zA-Z0-9]", "", ext or "mp4").lower() or "mp4"
     return f"{clean}.{clean_ext}"
-
-
-class OneShotServer(HTTPServer):
-    allow_reuse_address = True
-
-
-def serve_once_and_cleanup(
-    job_dir: str,
-    file_path: str,
-    meta: dict,
-    return_url: Optional[str],
-) -> None:
-    file_size = os.path.getsize(file_path)
-    mime_type = (
-        mimetypes.guess_type(file_path)[0]
-        or ("audio/mp4" if meta["mode"] == "audio" else "video/mp4")
-    )
-    served_event = threading.Event()
-
-    class HandoffHandler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002
-            pass
-
-        def _cors_headers(self) -> bool:
-            origin = self.headers.get("Origin")
-            if origin and ALLOWED_ORIGIN_RE.match(origin):
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
-                self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type")
-                self.send_header(
-                    "Access-Control-Expose-Headers",
-                    "Content-Length, X-Media-Title, X-Media-Uploader, X-Media-Duration, "
-                    "X-Media-Ext, X-Media-Mode, X-Media-Filename, X-Media-Mime, "
-                    "X-Media-Direct-Url, X-Media-Source-Url",
-                )
-                return True
-            return origin is None
-
-        def do_OPTIONS(self) -> None:
-            self.send_response(204)
-            self._cors_headers()
-            self.end_headers()
-
-        def do_GET(self) -> None:
-            if self.path.split("?")[0] != "/pull":
-                self.send_response(404)
-                self._cors_headers()
-                self.end_headers()
-                return
-
-            self.send_response(200)
-            if not self._cors_headers():
-                self.end_headers()
-                return
-            self.send_header("Content-Type", mime_type)
-            self.send_header("Content-Length", str(file_size))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Media-Title", quote(meta["title"]))
-            self.send_header("X-Media-Uploader", quote(meta["uploader"]))
-            self.send_header("X-Media-Duration", quote(meta["duration"]))
-            self.send_header("X-Media-Ext", quote(meta["ext"]))
-            self.send_header("X-Media-Mode", quote(meta["mode"]))
-            self.send_header("X-Media-Filename", quote(meta["filename"]))
-            self.send_header("X-Media-Mime", quote(mime_type))
-            self.send_header("X-Media-Direct-Url", quote(meta["direct_url"]))
-            self.send_header("X-Media-Source-Url", quote(meta["source_url"]))
-            self.end_headers()
-
-            with open(file_path, "rb") as fh:
-                shutil.copyfileobj(fh, self.wfile, length=65536)
-
-            served_event.set()
-            threading.Thread(target=self.server.shutdown, daemon=True).start()
-
-    server = OneShotServer((HOST, PORT), HandoffHandler)
-
-    def auto_timeout() -> None:
-        if not served_event.is_set():
-            server.shutdown()
-
-    timer = threading.Timer(HANDOFF_TIMEOUT_SECONDS, auto_timeout)
-    timer.daemon = True
-    timer.start()
-
-    if return_url:
-        print("Download finished! Moving file into Clipkeep Vault...", flush=True)
-        try:
-            webbrowser.open(return_url)
-        except Exception:
-            pass
-    else:
-        print("Download finished! Switch back to Clipkeep to finish moving into Vault.", flush=True)
-
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        timer.cancel()
-        server.server_close()
-        shutil.rmtree(job_dir, ignore_errors=True)
-        if served_event.is_set():
-            print("Moved into Clipkeep Vault (no copy left in a-Shell). Done.", flush=True)
-        else:
-            print(
-                f"Timed out after {int(HANDOFF_TIMEOUT_SECONDS)}s waiting for Clipkeep. "
-                "Temporary file cleaned up (no copy left in a-Shell).",
-                flush=True,
-            )
 
 
 def decode_url_arg(raw: str) -> str:
@@ -205,10 +85,23 @@ def decode_url_arg(raw: str) -> str:
     return value
 
 
+def unique_inbox_path(filename: str) -> Tuple[str, str]:
+    os.makedirs(INBOX_DIR, exist_ok=True)
+    stem, ext = os.path.splitext(filename)
+    candidate = filename
+    full_path = os.path.join(INBOX_DIR, candidate)
+    counter = 2
+    while os.path.exists(full_path):
+        candidate = f"{stem} ({counter}){ext}"
+        full_path = os.path.join(INBOX_DIR, candidate)
+        counter += 1
+    return candidate, full_path
+
+
 def main() -> None:
     if len(sys.argv) < 2:
         raise SystemExit(
-            "Usage: python3 clipkeep_grab.py <url> [video|audio] [best|1080|720|480] [return_url]"
+            "Usage: python3 clipkeep_grab.py <url> [video|audio] [best|1080|720|480] [return_base_url]"
         )
 
     if sys.argv[1].strip() == "--verify":
@@ -232,7 +125,7 @@ def main() -> None:
 
     mode = "audio" if len(sys.argv) > 2 and sys.argv[2] == "audio" else "video"
     quality = sys.argv[3] if len(sys.argv) > 3 else "best"
-    return_url = (
+    return_base_url: Optional[str] = (
         decode_url_arg(sys.argv[4])
         if len(sys.argv) > 4 and sys.argv[4].strip()
         else None
@@ -280,30 +173,41 @@ def main() -> None:
                 or info.get("ext")
                 or ("m4a" if mode == "audio" else "mp4")
             )
-            title = str(info.get("title") or os.path.splitext(os.path.basename(file_path))[0])[:120]
-            uploader = str(info.get("uploader") or info.get("channel") or parsed.hostname)[:60]
-            duration = str(info.get("duration_string") or "")
-            direct_url = str(info.get("url") or "")
+            title = str(info.get("title") or os.path.splitext(os.path.basename(file_path))[0])[:100]
+            uploader = str(info.get("uploader") or info.get("channel") or parsed.hostname)[:50]
+            duration = str(info.get("duration_string") or "")[:20]
             filename = sanitize_filename(title, ext)
-    except Exception:
+            final_filename, final_path = unique_inbox_path(filename)
+            shutil.move(file_path, final_path)
+    finally:
         shutil.rmtree(job_dir, ignore_errors=True)
-        raise
 
-    serve_once_and_cleanup(
-        job_dir,
-        file_path,
-        {
-            "title": title,
-            "uploader": uploader,
-            "duration": duration,
-            "ext": ext,
-            "mode": mode,
-            "filename": filename,
-            "direct_url": direct_url,
-            "source_url": raw_url,
-        },
-        return_url,
-    )
+    print(f"Ready in Files -> a-Shell mini -> Clipkeep_Inbox -> {final_filename}", flush=True)
+
+    if return_base_url:
+        print("Returning to Clipkeep...", flush=True)
+        query = urlencode(
+            {
+                "ready": "1",
+                "title": title,
+                "uploader": uploader,
+                "duration": duration,
+                "filename": final_filename,
+                "mode": mode,
+                "ext": ext,
+                "source": raw_url[:240],
+            }
+        )
+        sep = "&" if "?" in return_base_url else "?"
+        try:
+            webbrowser.open(f"{return_base_url}{sep}{query}")
+        except Exception:
+            pass
+    else:
+        print(
+            "Switch back to Clipkeep and tap 'Move into Vault' to pick this file from Clipkeep_Inbox.",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

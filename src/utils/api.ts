@@ -2,7 +2,6 @@ import type {MediaMode, VideoQuality} from '../types/media';
 
 export const SHORTCUT_NAME = 'Clipkeep a-Shell';
 export const SHORTCUT_CREATE_URL = 'shortcuts://create-shortcut';
-export const HANDOFF_PULL_URL = 'http://127.0.0.1:8787/pull';
 
 export function isOnGitHubPages(): boolean {
   if (typeof window === 'undefined') return false;
@@ -37,6 +36,10 @@ export function getGitHubPagesBaseUrl(): string {
   return 'https://gabogit8140.github.io/ClipKeep/';
 }
 
+function encodeStrictArg(value: string): string {
+  return encodeURIComponent(value).replace(/'/g, '%27');
+}
+
 export function buildAShellDownloadToVaultCommand(params: {
   url: string;
   mode: MediaMode;
@@ -44,25 +47,38 @@ export function buildAShellDownloadToVaultCommand(params: {
 }): string {
   const baseUrl = getGitHubPagesBaseUrl();
   const scriptUrl = `${baseUrl}clipkeep_grab.py`;
-  const encodedTargetUrl = encodeURIComponent(params.url.trim());
-  // In Safari, auto-reopen Clipkeep with ?pull=1 once download finishes.
-  // In standalone Home Screen PWA, stay in the same PWA storage container (switching back auto-pulls).
-  const encodedReturnUrl = isStandalonePWA() ? '' : encodeURIComponent(`${baseUrl}?pull=1`);
+  const encodedTargetUrl = encodeStrictArg(params.url.trim());
+  // In Safari, auto-reopen Clipkeep with ?ready=1&... once download finishes.
+  // In standalone Home Screen PWA, stay in the same PWA storage container.
+  const encodedReturnBaseUrl = isStandalonePWA() ? '' : encodeStrictArg(baseUrl);
 
   // Single command with ZERO newlines, ZERO semicolons, ZERO &&, and percent-encoded URLs
-  // so a-Shell mini's Execute Command runs everything in one Python process and never triggers YouTube/Safari.
+  // so a-Shell mini's Execute Command runs everything in one Python process.
   const bootstrap = `python3 -c "exec(__import__('urllib.request').request.urlopen('${scriptUrl}',timeout=20).read(),{'__name__':'__main__'})"`;
-  return encodedReturnUrl
-    ? `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality} ${encodedReturnUrl}`
+  return encodedReturnBaseUrl
+    ? `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality} ${encodedReturnBaseUrl}`
     : `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality}`;
 }
 
 export function buildAShellVerifyCommand(): string {
   const baseUrl = getGitHubPagesBaseUrl();
   const scriptUrl = `${baseUrl}clipkeep_grab.py`;
-  const encodedBaseUrl = encodeURIComponent(baseUrl);
+  const encodedBaseUrl = encodeStrictArg(baseUrl);
   const bootstrap = `python3 -c "exec(__import__('urllib.request').request.urlopen('${scriptUrl}',timeout=20).read(),{'__name__':'__main__'})"`;
   return `${bootstrap} --verify ${encodedBaseUrl}`;
+}
+
+/**
+ * Offline, single-command cleanup that deletes ONLY the specified temporary file
+ * inside ~/Documents/Clipkeep_Inbox so only the single copy in Clipkeep Vault remains.
+ */
+export function buildAShellDeleteTempCopyCommand(filename: string): string {
+  const encodedName = encodeStrictArg(filename);
+  const baseUrl = getGitHubPagesBaseUrl();
+  const returnStep = isStandalonePWA()
+    ? ''
+    : `,__import__('webbrowser').open('${baseUrl}?cleaned=1')`;
+  return `python3 -c "(__import__('pathlib').Path.home().joinpath('Documents','Clipkeep_Inbox',__import__('os').path.basename(__import__('urllib.parse').parse.unquote('${encodedName}'))).unlink(missing_ok=True),print('Removed temporary copy from a-Shell. Only Vault copy remains.')${returnStep})"`;
 }
 
 export function buildAShellShortcutUrl(command: string, shortcutName = SHORTCUT_NAME): string {

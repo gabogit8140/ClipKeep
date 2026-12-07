@@ -1,11 +1,11 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {HardDrive, Zap} from 'lucide-react';
 import {ConfirmDialog} from './components/ConfirmDialog';
 import {IOSSetupView} from './components/IOSSetupView';
 import {MediaPlayerSheet} from './components/MediaPlayerSheet';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {PWAInstallButton} from './components/PWAInstallButton';
-import {VaultView} from './components/VaultView';
+import {VaultView, type PendingDownload} from './components/VaultView';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
 import {useShortcutSetup} from './hooks/useShortcutSetup';
 import {
@@ -21,18 +21,29 @@ import {
   type PlaybackProgress,
 } from './services/playbackProgress';
 import type {MediaMode, OfflineMediaItem} from './types/media';
-import {HANDOFF_PULL_URL} from './utils/api';
 import {extractFirstUrl, isSafeHttpUrl} from './utils/format';
 
 type TabKey = 'vault' | 'setup';
 
-function decodeHeader(headers: Headers, name: string, fallback = ''): string {
-  const raw = headers.get(name);
-  if (!raw) return fallback;
+const PENDING_CLEANUP_KEY = 'clipkeep_pending_temp_cleanup_v1';
+
+function readPendingCleanup(): string | null {
   try {
-    return decodeURIComponent(raw);
+    return window.localStorage.getItem(PENDING_CLEANUP_KEY);
   } catch {
-    return raw;
+    return null;
+  }
+}
+
+function writePendingCleanup(filename: string | null): void {
+  try {
+    if (filename) {
+      window.localStorage.setItem(PENDING_CLEANUP_KEY, filename);
+    } else {
+      window.localStorage.removeItem(PENDING_CLEANUP_KEY);
+    }
+  } catch {
+    // Storage restricted
   }
 }
 
@@ -53,28 +64,21 @@ export default function App() {
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const [pullingState, setPullingState] = useState<{
-    active: boolean;
-    loaded: number;
-    total: number | null;
-    waitingReturn: boolean;
-    fallbackHint: string | null;
-  }>({
-    active: false,
-    loaded: 0,
-    total: null,
-    waitingReturn: false,
-    fallbackHint: null,
-  });
+  const [pendingDownload, setPendingDownload] = useState<PendingDownload | null>(null);
+  const [pendingTempCleanup, setPendingTempCleanup] = useState<string | null>(() =>
+    readPendingCleanup(),
+  );
 
-  const awaitingReturnRef = useRef(false);
-  const pullInFlightRef = useRef(false);
+  const updatePendingTempCleanup = useCallback((filename: string | null) => {
+    setPendingTempCleanup(filename);
+    writePendingCleanup(filename);
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
     window.setTimeout(() => {
       setToast((current) => (current === message ? null : current));
-    }, 4000);
+    }, 4500);
   }, []);
 
   const refreshVault = useCallback(async () => {
@@ -86,112 +90,6 @@ export default function App() {
       // IndexedDB unavailable in strict private mode
     }
   }, []);
-
-  const pullDownloadedFile = useCallback(
-    async (showFallbackOnMiss: boolean) => {
-      if (pullInFlightRef.current) return;
-      pullInFlightRef.current = true;
-      setPullingState((prev) => ({
-        ...prev,
-        active: true,
-        loaded: 0,
-        total: null,
-        fallbackHint: null,
-      }));
-
-      try {
-        const res = await fetch(HANDOFF_PULL_URL, {cache: 'no-store'});
-        if (!res.ok) {
-          throw new Error('Transfer unavailable');
-        }
-
-        const totalHeader = res.headers.get('Content-Length');
-        const totalBytes = totalHeader ? Number(totalHeader) : null;
-        const mode: MediaMode =
-          decodeHeader(res.headers, 'X-Media-Mode', 'video') === 'audio' ? 'audio' : 'video';
-        const ext = decodeHeader(res.headers, 'X-Media-Ext', mode === 'audio' ? 'm4a' : 'mp4');
-        const title = decodeHeader(res.headers, 'X-Media-Title', 'Downloaded Media');
-        const uploader = decodeHeader(res.headers, 'X-Media-Uploader', 'a-Shell mini');
-        const durationString = decodeHeader(res.headers, 'X-Media-Duration', '');
-        const filename = decodeHeader(res.headers, 'X-Media-Filename', `${title}.${ext}`);
-        const mimeType =
-          decodeHeader(res.headers, 'X-Media-Mime') ||
-          res.headers.get('Content-Type')?.split(';')[0] ||
-          (mode === 'audio' ? 'audio/mp4' : 'video/mp4');
-        const directUrlRaw = decodeHeader(res.headers, 'X-Media-Direct-Url', '');
-        const sourceUrlRaw = decodeHeader(res.headers, 'X-Media-Source-Url', '');
-
-        let blob: Blob;
-        if (res.body) {
-          const reader = res.body.getReader();
-          const chunks: BlobPart[] = [];
-          let loaded = 0;
-          while (true) {
-            const {done, value} = await reader.read();
-            if (done) break;
-            if (value) {
-              chunks.push(value);
-              loaded += value.byteLength;
-              setPullingState((prev) => ({...prev, loaded, total: totalBytes}));
-            }
-          }
-          blob = new Blob(chunks, {type: mimeType});
-        } else {
-          blob = await res.blob();
-          setPullingState((prev) => ({...prev, loaded: blob.size, total: blob.size}));
-        }
-
-        const item: OfflineMediaItem = {
-          id: `vault-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          title,
-          uploader,
-          extractor: 'a-Shell mini',
-          sourceUrl: isSafeHttpUrl(sourceUrlRaw) ? sourceUrlRaw : '',
-          directStreamUrl: isSafeHttpUrl(directUrlRaw) ? directUrlRaw : null,
-          mode,
-          ext,
-          mimeType,
-          filename,
-          size: blob.size,
-          duration: null,
-          durationString: durationString || 'Offline',
-          thumbnailDataUrl: null,
-          savedAt: Date.now(),
-          blob,
-        };
-
-        await saveMediaToVault(item);
-        await refreshVault();
-
-        if (!shortcutSetup.setupRecord) {
-          shortcutSetup.markVerified();
-        }
-
-        awaitingReturnRef.current = false;
-        setPullingState({
-          active: false,
-          loaded: 0,
-          total: null,
-          waitingReturn: false,
-          fallbackHint: null,
-        });
-        showToast(`Saved "${title}" to your Vault.`);
-      } catch {
-        setPullingState((prev) => ({
-          active: false,
-          loaded: 0,
-          total: null,
-          waitingReturn: showFallbackOnMiss ? false : prev.waitingReturn,
-          fallbackHint: showFallbackOnMiss
-            ? 'Transfer window timed out. Tap Download to Vault again and switch back to Clipkeep once download finishes.'
-            : null,
-        }));
-      } finally {
-        pullInFlightRef.current = false;
-      }
-    },
-    [refreshVault, shortcutSetup, showToast],
-  );
 
   // Handle callback URLs from Apple Shortcut / a-Shell mini and Safari Share Sheet
   useEffect(() => {
@@ -206,10 +104,33 @@ export default function App() {
       return;
     }
 
-    if (params.get('pull') === '1') {
+    if (params.get('cleaned') === '1') {
+      updatePendingTempCleanup(null);
+      setActiveTab('vault');
+      showToast('Temporary copy removed from a-Shell mini — only your Vault copy remains.');
+      window.history.replaceState({}, '', window.location.pathname);
+      return;
+    }
+
+    if (params.get('ready') === '1') {
+      const modeParam = params.get('mode') === 'audio' ? 'audio' : 'video';
+      const sourceParam = params.get('source') || '';
+      setPendingDownload({
+        waiting: false,
+        ready: true,
+        title: params.get('title') || undefined,
+        uploader: params.get('uploader') || undefined,
+        duration: params.get('duration') || undefined,
+        filename: params.get('filename') || undefined,
+        mode: modeParam,
+        ext: params.get('ext') || undefined,
+        sourceUrl: isSafeHttpUrl(sourceParam) ? sourceParam : undefined,
+      });
+      if (!shortcutSetup.setupRecord) {
+        shortcutSetup.markVerified();
+      }
       setActiveTab('vault');
       window.history.replaceState({}, '', window.location.pathname);
-      void pullDownloadedFile(true);
       return;
     }
 
@@ -223,33 +144,16 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Pull automatically ONLY when returning from a download the user just started
-  useEffect(() => {
-    const handleReturn = () => {
-      if (document.visibilityState === 'visible' && awaitingReturnRef.current) {
-        void pullDownloadedFile(false);
-      }
-    };
-    window.addEventListener('focus', handleReturn);
-    document.addEventListener('visibilitychange', handleReturn);
-    return () => {
-      window.removeEventListener('focus', handleReturn);
-      document.removeEventListener('visibilitychange', handleReturn);
-    };
-  }, [pullDownloadedFile]);
-
   useEffect(() => {
     void refreshVault();
   }, [refreshVault]);
 
-  const handleStartDownloadToVault = () => {
-    awaitingReturnRef.current = true;
-    setPullingState({
-      active: false,
-      loaded: 0,
-      total: null,
-      waitingReturn: true,
-      fallbackHint: null,
+  const handleStartDownloadToVault = (sourceUrl: string, mode: MediaMode) => {
+    setPendingDownload({
+      waiting: true,
+      ready: false,
+      mode,
+      sourceUrl: isSafeHttpUrl(sourceUrl) ? sourceUrl : undefined,
     });
   };
 
@@ -282,26 +186,40 @@ export default function App() {
     }
   };
 
-  const handleImportLocalFiles = async (files: FileList) => {
+  const handleImportLocalFiles = async (files: FileList, fromInboxMove: boolean) => {
+    const fileArray = Array.from(files);
     let importedCount = 0;
-    for (const file of Array.from(files)) {
+    let lastInboxFilename: string | null = null;
+
+    for (let idx = 0; idx < fileArray.length; idx += 1) {
+      const file = fileArray[idx];
+      const usePendingMeta =
+        fromInboxMove &&
+        pendingDownload &&
+        (fileArray.length === 1 ||
+          (pendingDownload.filename &&
+            file.name.toLowerCase() === pendingDownload.filename.toLowerCase()));
+
       const extMatch = file.name.match(/\.([a-zA-Z0-9]+)$/);
-      const ext = extMatch
-        ? extMatch[1].toLowerCase()
-        : file.type.startsWith('audio/')
-          ? 'm4a'
-          : 'mp4';
+      const ext =
+        (usePendingMeta && pendingDownload.ext) ||
+        (extMatch
+          ? extMatch[1].toLowerCase()
+          : file.type.startsWith('audio/')
+            ? 'm4a'
+            : 'mp4');
       const isAudio =
+        (usePendingMeta && pendingDownload.mode === 'audio') ||
         file.type.startsWith('audio/') ||
         ['m4a', 'mp3', 'aac', 'wav', 'ogg', 'opus', 'flac'].includes(ext);
-      const cleanTitle = file.name.replace(/\.[^.]+$/, '') || 'Imported Media';
+      const fallbackTitle = file.name.replace(/\.[^.]+$/, '') || 'Imported Media';
 
       const offlineItem: OfflineMediaItem = {
-        id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        title: cleanTitle,
-        uploader: 'Saved from iPhone',
-        extractor: 'Local File',
-        sourceUrl: '',
+        id: `vault-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+        title: (usePendingMeta && pendingDownload.title) || fallbackTitle,
+        uploader: (usePendingMeta && pendingDownload.uploader) || (fromInboxMove ? 'a-Shell mini' : 'Saved from iPhone'),
+        extractor: fromInboxMove ? 'a-Shell mini' : 'Local File',
+        sourceUrl: (usePendingMeta && pendingDownload.sourceUrl) || '',
         directStreamUrl: null,
         mode: isAudio ? 'audio' : 'video',
         ext,
@@ -309,26 +227,33 @@ export default function App() {
         filename: file.name,
         size: file.size,
         duration: null,
-        durationString: 'Offline',
+        durationString: (usePendingMeta && pendingDownload.duration) || 'Offline',
         thumbnailDataUrl: null,
         savedAt: Date.now(),
         blob: file,
       };
       await saveMediaToVault(offlineItem);
       importedCount += 1;
+      if (fromInboxMove) {
+        lastInboxFilename = file.name;
+      }
     }
+
     if (importedCount > 0) {
-      awaitingReturnRef.current = false;
-      setPullingState({
-        active: false,
-        loaded: 0,
-        total: null,
-        waitingReturn: false,
-        fallbackHint: null,
-      });
+      if (fromInboxMove) {
+        setPendingDownload(null);
+        if (lastInboxFilename) {
+          updatePendingTempCleanup(lastInboxFilename);
+        }
+        if (!shortcutSetup.setupRecord) {
+          shortcutSetup.markVerified();
+        }
+      }
       await refreshVault();
       showToast(
-        `Added ${importedCount} ${importedCount === 1 ? 'file' : 'files'} to your Vault.`,
+        fromInboxMove
+          ? `Moved ${importedCount === 1 ? 'file' : `${importedCount} files`} into your Vault. Tap Delete Temp Copy to remove the a-Shell copy.`
+          : `Added ${importedCount} ${importedCount === 1 ? 'file' : 'files'} to your Vault.`,
       );
     }
   };
@@ -396,19 +321,12 @@ export default function App() {
             items={vaultItems}
             playbackProgressMap={playbackProgressMap}
             storageInfo={storageInfo}
-            pullingState={pullingState}
+            pendingDownload={pendingDownload}
+            pendingTempCleanup={pendingTempCleanup}
             onStartDownloadToVault={handleStartDownloadToVault}
-            onRetryPull={() => void pullDownloadedFile(true)}
-            onDismissPullHint={() => {
-              awaitingReturnRef.current = false;
-              setPullingState({
-                active: false,
-                loaded: 0,
-                total: null,
-                waitingReturn: false,
-                fallbackHint: null,
-              });
-            }}
+            onDismissPendingDownload={() => setPendingDownload(null)}
+            onStartTempCleanup={() => updatePendingTempCleanup(null)}
+            onDismissTempCleanup={() => updatePendingTempCleanup(null)}
             onPlay={(item) => setPlayingItem(item)}
             onExportFiles={handleExportFiles}
             onRequestDelete={(item) => setPendingDeleteItem(item)}
@@ -478,7 +396,7 @@ export default function App() {
         title="Delete file from Vault?"
         description={
           pendingDeleteItem
-            ? `Remove "${pendingDeleteItem.title}" from your local Vault storage?`
+            ? `Permanently delete "${pendingDeleteItem.title}" from your device?`
             : ''
         }
         confirmLabel="Delete File"

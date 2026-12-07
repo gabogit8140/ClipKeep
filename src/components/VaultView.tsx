@@ -1,13 +1,11 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
-  Check,
   CheckCircle2,
-  Copy,
   Download,
   Film,
+  FolderInput,
   HardDrive,
   Link2,
-  Loader2,
   Music,
   Play,
   Search,
@@ -19,14 +17,29 @@ import {
 import type {ShortcutSetupState} from '../hooks/useShortcutSetup';
 import {formatTimestamp, type PlaybackProgress} from '../services/playbackProgress';
 import type {MediaMode, OfflineMediaItem, VideoQuality} from '../types/media';
-import {buildAShellDownloadToVaultCommand, buildAShellShortcutUrl} from '../utils/api';
 import {
-  copyToClipboard,
+  buildAShellDeleteTempCopyCommand,
+  buildAShellDownloadToVaultCommand,
+  buildAShellShortcutUrl,
+} from '../utils/api';
+import {
   extractFirstUrl,
   formatBytes,
   formatSavedDate,
   isSafeHttpUrl,
 } from '../utils/format';
+
+export interface PendingDownload {
+  waiting: boolean;
+  ready: boolean;
+  title?: string;
+  uploader?: string;
+  duration?: string;
+  filename?: string;
+  mode?: MediaMode;
+  ext?: string;
+  sourceUrl?: string;
+}
 
 interface VaultViewProps {
   isOnline: boolean;
@@ -35,20 +48,16 @@ interface VaultViewProps {
   items: OfflineMediaItem[];
   playbackProgressMap: Record<string, PlaybackProgress>;
   storageInfo: {usage: number; quota: number; persisted: boolean};
-  pullingState: {
-    active: boolean;
-    loaded: number;
-    total: number | null;
-    waitingReturn: boolean;
-    fallbackHint: string | null;
-  };
-  onStartDownloadToVault: () => void;
-  onRetryPull: () => void;
-  onDismissPullHint: () => void;
+  pendingDownload: PendingDownload | null;
+  pendingTempCleanup: string | null;
+  onStartDownloadToVault: (sourceUrl: string, mode: MediaMode) => void;
+  onDismissPendingDownload: () => void;
+  onStartTempCleanup: () => void;
+  onDismissTempCleanup: () => void;
   onPlay: (item: OfflineMediaItem) => void;
   onExportFiles: (item: OfflineMediaItem) => Promise<void>;
   onRequestDelete: (item: OfflineMediaItem) => void;
-  onImportLocalFiles: (files: FileList) => Promise<void>;
+  onImportLocalFiles: (files: FileList, fromInboxMove: boolean) => Promise<void>;
   onGoToSetup: () => void;
 }
 
@@ -66,10 +75,12 @@ export const VaultView: React.FC<VaultViewProps> = ({
   items,
   playbackProgressMap,
   storageInfo,
-  pullingState,
+  pendingDownload,
+  pendingTempCleanup,
   onStartDownloadToVault,
-  onRetryPull,
-  onDismissPullHint,
+  onDismissPendingDownload,
+  onStartTempCleanup,
+  onDismissTempCleanup,
   onPlay,
   onExportFiles,
   onRequestDelete,
@@ -81,8 +92,8 @@ export const VaultView: React.FC<VaultViewProps> = ({
   const [videoQuality, setVideoQuality] = useState<VideoQuality>('best');
   const [filter, setFilter] = useState<'all' | 'video' | 'audio'>('all');
   const [query, setQuery] = useState('');
-  const [copiedItemId, setCopiedItemId] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const inboxFileInputRef = useRef<HTMLInputElement | null>(null);
+  const localFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (initialUrl) {
@@ -103,6 +114,11 @@ export const VaultView: React.FC<VaultViewProps> = ({
       }),
     );
   }, [hasValidUrl, cleanedUrl, mode, videoQuality]);
+
+  const cleanupShortcutHref = useMemo(() => {
+    if (!pendingTempCleanup) return '';
+    return buildAShellShortcutUrl(buildAShellDeleteTempCopyCommand(pendingTempCleanup));
+  }, [pendingTempCleanup]);
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -127,19 +143,6 @@ export const VaultView: React.FC<VaultViewProps> = ({
       ? Math.min(100, Math.max(2, Math.round((storageInfo.usage / storageInfo.quota) * 100)))
       : 0;
 
-  const pullProgressPct =
-    pullingState.total && pullingState.total > 0
-      ? Math.min(100, Math.round((pullingState.loaded / pullingState.total) * 100))
-      : null;
-
-  const handleCopyDirectUrl = async (itemId: string, directUrl: string) => {
-    const ok = await copyToClipboard(directUrl);
-    if (ok) {
-      setCopiedItemId(itemId);
-      setTimeout(() => setCopiedItemId((cur) => (cur === itemId ? null : cur)), 2000);
-    }
-  };
-
   return (
     <div className="space-y-6">
       {/* Single Way In: Add to Vault */}
@@ -150,9 +153,9 @@ export const VaultView: React.FC<VaultViewProps> = ({
               Add to Vault
             </h1>
             <p className="mt-0.5 text-sm text-slate-600">
-              Paste a video or audio link and tap <strong>Download to Vault</strong> — a-Shell mini
-              downloads it, moves the single copy into your Vault below, and deletes the temporary
-              file automatically.
+              Paste a video or audio link and tap <strong>Download to Vault</strong>. Once a-Shell
+              mini finishes, move the file into your Vault and remove the temporary copy so only one
+              version is kept.
             </p>
           </div>
           <div className="pt-1 text-xs sm:pt-0 sm:text-right shrink-0">
@@ -285,7 +288,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
           {hasValidUrl && isOnline ? (
             <a
               href={downloadShortcutHref}
-              onClick={() => onStartDownloadToVault()}
+              onClick={() => onStartDownloadToVault(cleanedUrl, mode)}
               className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-800 active:scale-[0.99]"
             >
               <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -303,72 +306,111 @@ export const VaultView: React.FC<VaultViewProps> = ({
           )}
         </div>
 
-        {/* Active Transfer Progress */}
-        {pullingState.active && (
-          <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/70 p-4">
-            <div className="flex items-center justify-between gap-2 text-xs font-medium text-blue-950">
-              <span className="flex items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-700" aria-hidden="true" />
-                <span>Saving downloaded media into Vault...</span>
-              </span>
-              {pullingState.loaded > 0 && (
-                <span className="font-mono tabular-nums">
-                  {formatBytes(pullingState.loaded)}
-                  {pullingState.total ? ` / ${formatBytes(pullingState.total)}` : ''}
-                </span>
-              )}
+        {/* Step 2: Move downloaded file from a-Shell mini -> Clipkeep_Inbox into Vault */}
+        {pendingDownload && (
+          <div className="mt-4 flex flex-col gap-3 rounded-xl border border-blue-200 bg-blue-50/75 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-1">
+              <p className="font-display text-sm font-bold text-blue-950">
+                {pendingDownload.ready && pendingDownload.title
+                  ? `Ready: ${pendingDownload.title}`
+                  : 'Download finished in a-Shell mini?'}
+              </p>
+              <p className="text-xs leading-relaxed text-blue-900/85">
+                Tap <strong>Move into Vault</strong> and pick{' '}
+                {pendingDownload.filename ? (
+                  <code className="font-mono font-semibold text-blue-950">
+                    {pendingDownload.filename}
+                  </code>
+                ) : (
+                  'your downloaded file'
+                )}{' '}
+                from <strong>On My iPhone → a-Shell mini → Clipkeep_Inbox</strong>.
+              </p>
             </div>
-            <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-blue-200/80">
-              <div
-                className={`h-full rounded-full bg-blue-700 transition-all duration-150 ${
-                  pullProgressPct === null ? 'w-1/2' : ''
-                }`}
-                style={pullProgressPct !== null ? {width: `${pullProgressPct}%`} : undefined}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Waiting for user to switch back from a-Shell mini (Home Screen PWA mode) */}
-        {!pullingState.active && pullingState.waitingReturn && (
-          <div className="mt-4 flex flex-col gap-2.5 rounded-xl border border-blue-200 bg-blue-50/60 px-4 py-3 text-xs text-blue-950 sm:flex-row sm:items-center sm:justify-between">
-            <span>
-              Downloading in a-Shell mini. Once finished, switch back here — it imports into your
-              Vault automatically.
-            </span>
-            <button
-              type="button"
-              onClick={onRetryPull}
-              className="min-h-[40px] shrink-0 rounded-lg bg-blue-700 px-3.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
-            >
-              Import Now
-            </button>
-          </div>
-        )}
-
-        {/* Graceful fallback if iOS paused transfer before handoff */}
-        {!pullingState.active && pullingState.fallbackHint && (
-          <div className="mt-4 flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700 sm:flex-row sm:items-center sm:justify-between">
-            <span>{pullingState.fallbackHint}</span>
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={onRetryPull}
-                className="min-h-[40px] rounded-lg bg-slate-900 px-3.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap"
+                onClick={() => inboxFileInputRef.current?.click()}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-blue-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap"
               >
-                Retry Transfer
+                <FolderInput className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Move into Vault</span>
               </button>
               <button
                 type="button"
-                onClick={onDismissPullHint}
-                aria-label="Dismiss message"
-                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                onClick={onDismissPendingDownload}
+                aria-label="Dismiss download prompt"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-blue-700/70 hover:bg-blue-100 hover:text-blue-950"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
           </div>
         )}
+
+        {/* Single-Copy Cleanup: Remove temporary file from a-Shell mini after moving into Vault */}
+        {pendingTempCleanup && (
+          <div className="mt-4 flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-1">
+              <p className="font-display text-sm font-bold text-emerald-950">
+                Saved to Vault — remove temporary copy
+              </p>
+              <p className="text-xs leading-relaxed text-emerald-900/85">
+                Tap <strong>Delete Temp Copy</strong> to erase{' '}
+                <code className="font-mono font-semibold text-emerald-950">
+                  {pendingTempCleanup}
+                </code>{' '}
+                from <strong>a-Shell mini</strong> so only one copy stays on your device.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={cleanupShortcutHref}
+                onClick={() => onStartTempCleanup()}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-800 px-4 text-xs font-semibold text-white transition-colors hover:bg-emerald-900 whitespace-nowrap"
+              >
+                <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Delete Temp Copy</span>
+              </a>
+              <button
+                type="button"
+                onClick={onDismissTempCleanup}
+                aria-label="Dismiss cleanup reminder"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-emerald-800/70 hover:bg-emerald-100 hover:text-emerald-950"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <input
+          ref={inboxFileInputRef}
+          type="file"
+          accept="video/*,audio/*,.mp4,.m4a,.mp3,.mov,.webm,.mkv,.aac,.wav"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              void onImportLocalFiles(e.target.files, true);
+              e.target.value = '';
+            }
+          }}
+        />
+
+        <input
+          ref={localFileInputRef}
+          type="file"
+          accept="video/*,audio/*,.mp4,.m4a,.mp3,.mov,.webm,.mkv,.aac,.wav"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              void onImportLocalFiles(e.target.files, false);
+              e.target.value = '';
+            }
+          }}
+        />
       </section>
 
       {/* Vault Media Library */}
@@ -436,20 +478,6 @@ export const VaultView: React.FC<VaultViewProps> = ({
             />
           </div>
         </div>
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="video/*,audio/*,.mp4,.m4a,.mp3,.mov,.webm,.mkv,.aac,.wav"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            if (e.target.files && e.target.files.length > 0) {
-              void onImportLocalFiles(e.target.files);
-              e.target.value = '';
-            }
-          }}
-        />
       </section>
 
       {filteredItems.length === 0 ? (
@@ -468,7 +496,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
           {items.length === 0 && (
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => localFileInputRef.current?.click()}
               className="mt-4 text-xs font-medium text-blue-700 hover:underline"
             >
               Or add an existing file from your iPhone
@@ -574,26 +602,6 @@ export const VaultView: React.FC<VaultViewProps> = ({
                         <Share2 className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
                         <span>Save to Files / Cloud</span>
                       </button>
-                      {isSafeHttpUrl(item.directStreamUrl) && (
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyDirectUrl(item.id, item.directStreamUrl!)}
-                          aria-label="Copy direct stream URL"
-                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
-                        >
-                          {copiedItemId === item.id ? (
-                            <>
-                              <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
-                              <span>Copied URL</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                              <span>Direct URL</span>
-                            </>
-                          )}
-                        </button>
-                      )}
                     </div>
 
                     <button
@@ -613,7 +621,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
           <div className="text-center">
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => localFileInputRef.current?.click()}
               className="text-xs font-medium text-slate-500 hover:text-blue-700 hover:underline"
             >
               Add an existing file from your iPhone

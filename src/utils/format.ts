@@ -1,5 +1,8 @@
 export function formatBytes(bytes: number | null | undefined): string {
-  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) {
+  if (bytes === 0) {
+    return '0 B';
+  }
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
     return 'Unknown size';
   }
   const units = ['B', 'KB', 'MB', 'GB'];

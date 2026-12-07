@@ -46,7 +46,7 @@ export function buildAShellDownloadToVaultCommand(params: {
   quality: VideoQuality;
 }): string {
   const baseUrl = getGitHubPagesBaseUrl();
-  const scriptUrl = `${baseUrl}clipkeep_grab.py`;
+  const scriptUrl = `${baseUrl}clipkeep_grab.py?v=${Math.floor(Date.now() / 1000)}`;
   const encodedTargetUrl = encodeStrictArg(params.url.trim());
   // In Safari, auto-reopen Clipkeep with ?ready=1&... once download finishes.
   // In standalone Home Screen PWA, stay in the same PWA storage container.
@@ -62,7 +62,7 @@ export function buildAShellDownloadToVaultCommand(params: {
 
 export function buildAShellVerifyCommand(): string {
   const baseUrl = getGitHubPagesBaseUrl();
-  const scriptUrl = `${baseUrl}clipkeep_grab.py`;
+  const scriptUrl = `${baseUrl}clipkeep_grab.py?v=${Math.floor(Date.now() / 1000)}`;
   const encodedBaseUrl = encodeStrictArg(baseUrl);
   const bootstrap = `python3 -c "exec(__import__('urllib.request').request.urlopen('${scriptUrl}',timeout=20).read(),{'__name__':'__main__'})"`;
   return `${bootstrap} --verify ${encodedBaseUrl}`;

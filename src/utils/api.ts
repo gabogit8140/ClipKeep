@@ -37,8 +37,8 @@ export function getGitHubPagesBaseUrl(): string {
   return 'https://gabogit8140.github.io/ClipKeep/';
 }
 
-function escapeForSingleQuotes(value: string): string {
-  return value.replace(/'/g, '%27');
+function escapeForDoubleQuotes(value: string): string {
+  return value.replace(/["`$\\]/g, '');
 }
 
 export function buildAShellDownloadToVaultCommand(params: {
@@ -46,14 +46,21 @@ export function buildAShellDownloadToVaultCommand(params: {
   mode: MediaMode;
   quality: VideoQuality;
 }): string {
-  const safeUrl = escapeForSingleQuotes(params.url.trim());
+  const safeUrl = escapeForDoubleQuotes(params.url.trim());
   const baseUrl = getGitHubPagesBaseUrl();
   const scriptUrl = `${baseUrl}clipkeep_grab.py`;
   // In Safari, auto-reopen Clipkeep with ?pull=1 once download finishes.
-  // In standalone Home Screen PWA, keep user in the same PWA storage container (switching back auto-pulls).
+  // In standalone Home Screen PWA, stay in the same PWA storage container (switching back auto-pulls).
   const returnUrl = isStandalonePWA() ? '' : `${baseUrl}?pull=1`;
 
-  return `python3 -c "import os,urllib.request,runpy,sys; os.path.exists('clipkeep_grab.py') or urllib.request.urlretrieve('${scriptUrl}','clipkeep_grab.py'); sys.argv=['clipkeep_grab.py','${safeUrl}','${params.mode}','${params.quality}','${returnUrl}']; runpy.run_path('clipkeep_grab.py',run_name='__main__')"`;
+  // Two clean newline-separated lines with ZERO semicolons and ZERO && so a-Shell mini's
+  // ios_system parser never splits on ';' and never opens the target URL in YouTube/Safari!
+  const ensureScriptLine = `python3 -c "__import__('urllib.request').request.urlretrieve('${scriptUrl}','clipkeep_grab.py')"`;
+  const runLine = returnUrl
+    ? `python3 clipkeep_grab.py "${safeUrl}" ${params.mode} ${params.quality} "${returnUrl}"`
+    : `python3 clipkeep_grab.py "${safeUrl}" ${params.mode} ${params.quality}`;
+
+  return [ensureScriptLine, runLine].join('\n');
 }
 
 export function buildAShellVerifyCommand(): string {
@@ -61,7 +68,7 @@ export function buildAShellVerifyCommand(): string {
   const scriptUrl = `${baseUrl}clipkeep_grab.py`;
   return [
     'pip install --no-deps -U yt-dlp',
-    `python3 -c "import urllib.request,yt_dlp,urllib.parse,webbrowser; urllib.request.urlretrieve('${scriptUrl}','clipkeep_grab.py'); webbrowser.open('${baseUrl}?setupVerified=1&ytdlp='+urllib.parse.quote(yt_dlp.version.__version__))"`,
+    `python3 -c "(__import__('urllib.request').request.urlretrieve('${scriptUrl}','clipkeep_grab.py'),__import__('webbrowser').open('${baseUrl}?setupVerified=1&ytdlp='+__import__('urllib.parse').quote(__import__('yt_dlp').version.__version__)))"`,
   ].join('\n');
 }
 

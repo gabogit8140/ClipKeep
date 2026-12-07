@@ -3,14 +3,16 @@
 Clipkeep One-Shot Media Downloader for a-Shell mini (iPhone / iPad)
 
 Runs ONLY when triggered by the "Clipkeep a-Shell" Apple Shortcut:
-  1. Downloads the requested video/audio via yt-dlp into ~/Documents/
-  2. Serves that single file once on 127.0.0.1:8787 so Clipkeep imports it
+  1. Downloads the requested video/audio via yt-dlp into a temporary folder
+  2. Serves that single file once on 127.0.0.1:8787 so Clipkeep moves it
      straight into its Offline Vault
-  3. Exits immediately after transfer (or after 60s max) — nothing stays
-     running in the background.
+  3. Immediately deletes the temporary file after transfer and exits —
+     only ONE copy exists on the device (inside Clipkeep Vault) and
+     nothing stays running in the background.
 """
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Optional
 from urllib.parse import quote, urlparse
 import importlib
 import mimetypes
@@ -20,12 +22,13 @@ import runpy
 import shutil
 import site
 import sys
+import tempfile
 import threading
 import webbrowser
 
 HOST = "127.0.0.1"
 PORT = 8787
-HANDOFF_TIMEOUT_SECONDS = 60.0
+HANDOFF_TIMEOUT_SECONDS = 120.0
 ALLOWED_ORIGIN_RE = re.compile(
     r"^https://[a-z0-9-]+\.github\.io$|"
     r"^http://(localhost|127\.0\.0\.1)(:\d+)?$",
@@ -89,7 +92,12 @@ class OneShotServer(HTTPServer):
     allow_reuse_address = True
 
 
-def serve_once_and_exit(file_path: str, meta: dict, return_url: str | None) -> None:
+def serve_once_and_cleanup(
+    job_dir: str,
+    file_path: str,
+    meta: dict,
+    return_url: Optional[str],
+) -> None:
     file_size = os.path.getsize(file_path)
     mime_type = (
         mimetypes.guess_type(file_path)[0]
@@ -157,7 +165,6 @@ def serve_once_and_exit(file_path: str, meta: dict, return_url: str | None) -> N
 
     def auto_timeout() -> None:
         if not served_event.is_set():
-            print("Timed out waiting for Clipkeep. File is still saved in Files -> a-Shell mini.", flush=True)
             server.shutdown()
 
     timer = threading.Timer(HANDOFF_TIMEOUT_SECONDS, auto_timeout)
@@ -165,13 +172,13 @@ def serve_once_and_exit(file_path: str, meta: dict, return_url: str | None) -> N
     timer.start()
 
     if return_url:
-        print("Download finished! Returning to Clipkeep...", flush=True)
+        print("Download finished! Moving file into Clipkeep Vault...", flush=True)
         try:
             webbrowser.open(return_url)
         except Exception:
             pass
     else:
-        print("Download finished! Switch back to Clipkeep to save into Vault.", flush=True)
+        print("Download finished! Switch back to Clipkeep to finish moving into Vault.", flush=True)
 
     try:
         server.serve_forever()
@@ -180,13 +187,22 @@ def serve_once_and_exit(file_path: str, meta: dict, return_url: str | None) -> N
     finally:
         timer.cancel()
         server.server_close()
+        shutil.rmtree(job_dir, ignore_errors=True)
         if served_event.is_set():
-            print("Imported into Clipkeep Vault. Exiting cleanly.", flush=True)
+            print("Moved into Clipkeep Vault (no copy left in a-Shell). Done.", flush=True)
+        else:
+            print(
+                f"Timed out after {int(HANDOFF_TIMEOUT_SECONDS)}s waiting for Clipkeep. "
+                "Temporary file cleaned up (no copy left in a-Shell).",
+                flush=True,
+            )
 
 
 def main() -> None:
     if len(sys.argv) < 2:
-        raise SystemExit("Usage: python3 clipkeep_grab.py <url> [video|audio] [best|1080|720|480] [return_url]")
+        raise SystemExit(
+            "Usage: python3 clipkeep_grab.py <url> [video|audio] [best|1080|720|480] [return_url]"
+        )
 
     raw_url = sys.argv[1].strip()
     parsed = urlparse(raw_url)
@@ -198,9 +214,7 @@ def main() -> None:
     return_url = sys.argv[4].strip() if len(sys.argv) > 4 and sys.argv[4].strip() else None
 
     yt_dlp = ensure_yt_dlp()
-    out_dir = os.path.expanduser("~/Documents")
-    os.makedirs(out_dir, exist_ok=True)
-
+    job_dir = tempfile.mkdtemp(prefix="clipkeep_dl_")
     fmt = get_format_selector(mode, quality)
     print(f"Downloading ({mode}) via yt-dlp...", flush=True)
 
@@ -209,33 +223,48 @@ def main() -> None:
         "no_warnings": True,
         "noplaylist": True,
         "format": fmt,
-        "outtmpl": os.path.join(out_dir, "%(title).80s [%(id)s].%(ext)s"),
+        "outtmpl": os.path.join(job_dir, "%(title).80s [%(id)s].%(ext)s"),
         "restrictfilenames": False,
+        # Prefer native mobile YouTube clients to avoid JS webview/browser redirects on iOS
+        "extractor_args": {
+            "youtube": {
+                "player_client": ["ios", "android", "web"],
+            }
+        },
     }
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(raw_url, download=True)
-        if not info:
-            raise SystemExit("yt-dlp could not extract media from this URL.")
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(raw_url, download=True)
+            if not info:
+                raise SystemExit("yt-dlp could not extract media from this URL.")
 
-        file_path = None
-        requested = info.get("requested_downloads") or []
-        if requested and isinstance(requested[0], dict):
-            file_path = requested[0].get("filepath") or requested[0].get("_filename")
-        if not file_path:
-            file_path = ydl.prepare_filename(info)
+            file_path = None
+            requested = info.get("requested_downloads") or []
+            if requested and isinstance(requested[0], dict):
+                file_path = requested[0].get("filepath") or requested[0].get("_filename")
+            if not file_path:
+                file_path = ydl.prepare_filename(info)
 
-        if not file_path or not os.path.isfile(file_path):
-            raise SystemExit("Downloaded file could not be located.")
+            if not file_path or not os.path.isfile(file_path):
+                raise SystemExit("Downloaded file could not be located.")
 
-        ext = os.path.splitext(file_path)[1].lstrip(".").lower() or info.get("ext") or ("m4a" if mode == "audio" else "mp4")
-        title = str(info.get("title") or os.path.splitext(os.path.basename(file_path))[0])[:120]
-        uploader = str(info.get("uploader") or info.get("channel") or parsed.hostname)[:60]
-        duration = str(info.get("duration_string") or "")
-        direct_url = str(info.get("url") or "")
-        filename = sanitize_filename(title, ext)
+            ext = (
+                os.path.splitext(file_path)[1].lstrip(".").lower()
+                or info.get("ext")
+                or ("m4a" if mode == "audio" else "mp4")
+            )
+            title = str(info.get("title") or os.path.splitext(os.path.basename(file_path))[0])[:120]
+            uploader = str(info.get("uploader") or info.get("channel") or parsed.hostname)[:60]
+            duration = str(info.get("duration_string") or "")
+            direct_url = str(info.get("url") or "")
+            filename = sanitize_filename(title, ext)
+    except Exception:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
 
-    serve_once_and_exit(
+    serve_once_and_cleanup(
+        job_dir,
         file_path,
         {
             "title": title,

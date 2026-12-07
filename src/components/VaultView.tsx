@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type {ShortcutSetupState} from '../hooks/useShortcutSetup';
+import {formatTimestamp, type PlaybackProgress} from '../services/playbackProgress';
 import type {MediaMode, OfflineMediaItem, VideoQuality} from '../types/media';
 import {buildAShellDownloadToVaultCommand, buildAShellShortcutUrl} from '../utils/api';
 import {
@@ -32,6 +33,7 @@ interface VaultViewProps {
   shortcutSetup: ShortcutSetupState;
   initialUrl: string;
   items: OfflineMediaItem[];
+  playbackProgressMap: Record<string, PlaybackProgress>;
   storageInfo: {usage: number; quota: number; persisted: boolean};
   pullingState: {
     active: boolean;
@@ -62,6 +64,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
   shortcutSetup,
   initialUrl,
   items,
+  playbackProgressMap,
   storageInfo,
   pullingState,
   onStartDownloadToVault,
@@ -148,7 +151,8 @@ export const VaultView: React.FC<VaultViewProps> = ({
             </h1>
             <p className="mt-0.5 text-sm text-slate-600">
               Paste a video or audio link and tap <strong>Download to Vault</strong> — a-Shell mini
-              downloads it once, sends it straight into your Vault below, and exits immediately.
+              downloads it, moves the single copy into your Vault below, and deletes the temporary
+              file automatically.
             </p>
           </div>
           <div className="pt-1 text-xs sm:pt-0 sm:text-right shrink-0">
@@ -474,111 +478,136 @@ export const VaultView: React.FC<VaultViewProps> = ({
       ) : (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {filteredItems.map((item) => (
-              <article
-                key={item.id}
-                className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5"
-              >
-                <div className="flex gap-3.5">
-                  <button
-                    type="button"
-                    onClick={() => onPlay(item)}
-                    aria-label={`Play ${item.title}`}
-                    className="group relative h-20 w-28 shrink-0 overflow-hidden rounded-xl bg-slate-900 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
-                  >
-                    {item.thumbnailDataUrl ? (
-                      <img
-                        src={item.thumbnailDataUrl}
-                        alt={item.title}
-                        referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center bg-slate-800 text-slate-300">
-                        {item.mode === 'video' ? (
-                          <Film className="h-6 w-6" aria-hidden="true" />
-                        ) : (
-                          <Music className="h-6 w-6" aria-hidden="true" />
-                        )}
+            {filteredItems.map((item) => {
+              const progress = playbackProgressMap[item.id];
+              const hasResume = Boolean(progress && progress.currentTime >= 2);
+              const progressPct =
+                hasResume && progress && progress.duration > 0
+                  ? Math.min(100, Math.max(4, Math.round((progress.currentTime / progress.duration) * 100)))
+                  : 0;
+
+              return (
+                <article
+                  key={item.id}
+                  className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5"
+                >
+                  <div className="flex gap-3.5">
+                    <button
+                      type="button"
+                      onClick={() => onPlay(item)}
+                      aria-label={
+                        hasResume && progress
+                          ? `Resume ${item.title} at ${formatTimestamp(progress.currentTime)}`
+                          : `Play ${item.title}`
+                      }
+                      className="group relative h-20 w-28 shrink-0 overflow-hidden rounded-xl bg-slate-900 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                    >
+                      {item.thumbnailDataUrl ? (
+                        <img
+                          src={item.thumbnailDataUrl}
+                          alt={item.title}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center bg-slate-800 text-slate-300">
+                          {item.mode === 'video' ? (
+                            <Film className="h-6 w-6" aria-hidden="true" />
+                          ) : (
+                            <Music className="h-6 w-6" aria-hidden="true" />
+                          )}
+                        </div>
+                      )}
+                      <div className="absolute inset-0 flex items-center justify-center bg-slate-950/35 transition-colors group-hover:bg-slate-950/20">
+                        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-slate-900 shadow-xs">
+                          <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                        </span>
                       </div>
-                    )}
-                    <div className="absolute inset-0 flex items-center justify-center bg-slate-950/35 transition-colors group-hover:bg-slate-950/20">
-                      <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-slate-900 shadow-xs">
-                        <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                      </span>
-                    </div>
-                  </button>
+                      {progressPct > 0 && (
+                        <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-950/50">
+                          <div
+                            className="h-full bg-blue-500"
+                            style={{width: `${progressPct}%`}}
+                          />
+                        </div>
+                      )}
+                    </button>
 
-                  <div className="min-w-0 flex-1">
-                    <button
-                      type="button"
-                      onClick={() => onPlay(item)}
-                      className="text-left focus-visible:outline-2 focus-visible:outline-blue-700"
-                    >
-                      <h3 className="line-clamp-2 font-display text-sm font-bold leading-snug text-slate-900 hover:text-blue-700">
-                        {item.title}
-                      </h3>
-                    </button>
-                    <p className="mt-1 truncate text-xs text-slate-500">{item.uploader}</p>
-                    <p className="mt-1 font-mono text-xs text-slate-500 tabular-nums">
-                      {item.ext.toUpperCase()} · {formatBytes(item.size)}
-                      {item.durationString ? ` · ${item.durationString}` : ''}
-                      {item.savedAt ? ` · ${formatSavedDate(item.savedAt)}` : ''}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onPlay(item)}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
-                    >
-                      <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                      <span>Play</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onExportFiles(item)}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap"
-                    >
-                      <Share2 className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
-                      <span>Save to Files / Cloud</span>
-                    </button>
-                    {isSafeHttpUrl(item.directStreamUrl) && (
+                    <div className="min-w-0 flex-1">
                       <button
                         type="button"
-                        onClick={() => void handleCopyDirectUrl(item.id, item.directStreamUrl!)}
-                        aria-label="Copy direct stream URL"
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
+                        onClick={() => onPlay(item)}
+                        className="text-left focus-visible:outline-2 focus-visible:outline-blue-700"
                       >
-                        {copiedItemId === item.id ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
-                            <span>Copied URL</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                            <span>Direct URL</span>
-                          </>
-                        )}
+                        <h3 className="line-clamp-2 font-display text-sm font-bold leading-snug text-slate-900 hover:text-blue-700">
+                          {item.title}
+                        </h3>
                       </button>
-                    )}
+                      <p className="mt-1 truncate text-xs text-slate-500">{item.uploader}</p>
+                      <p className="mt-1 font-mono text-xs text-slate-500 tabular-nums">
+                        {item.ext.toUpperCase()} · {formatBytes(item.size)}
+                        {item.durationString ? ` · ${item.durationString}` : ''}
+                        {item.savedAt ? ` · ${formatSavedDate(item.savedAt)}` : ''}
+                      </p>
+                    </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onRequestDelete(item)}
-                    aria-label={`Delete ${item.title}`}
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-red-50 hover:text-red-700"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              </article>
-            ))}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onPlay(item)}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+                      >
+                        <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        <span>
+                          {hasResume && progress
+                            ? `Resume ${formatTimestamp(progress.currentTime)}`
+                            : 'Play'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onExportFiles(item)}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Share2 className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
+                        <span>Save to Files / Cloud</span>
+                      </button>
+                      {isSafeHttpUrl(item.directStreamUrl) && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyDirectUrl(item.id, item.directStreamUrl!)}
+                          aria-label="Copy direct stream URL"
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
+                        >
+                          {copiedItemId === item.id ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                              <span>Copied URL</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                              <span>Direct URL</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onRequestDelete(item)}
+                      aria-label={`Delete ${item.title}`}
+                      className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-red-50 hover:text-red-700"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
           </div>
 
           <div className="text-center">

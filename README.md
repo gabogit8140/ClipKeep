@@ -21,8 +21,8 @@
 ## How to Use
 
 1. Paste any video or audio URL on the **Vault** page, pick **Video** or **Audio**, and tap **Download to Vault**.
-2. a-Shell mini downloads the media via `yt-dlp`, automatically hands the file straight into Clipkeep's offline **Vault** (and also keeps a copy in **Files → On My iPhone → a-Shell mini**), and exits immediately.
-3. Play saved videos and audio offline inside **Your Vault**, copy their direct stream URL, or export them to **iCloud Drive / iOS Files**.
+2. a-Shell mini downloads the media via `yt-dlp`, moves the single copy straight into Clipkeep's offline **Vault** (automatically deleting the temporary file so no duplicate stays behind), and exits immediately.
+3. Play saved videos and audio offline inside **Your Vault** with automatic resume where you left off, copy their direct stream URL, export to **iCloud Drive / iOS Files**, or delete the only stored copy cleanly.
 
 ## Automatic GitHub Pages Deployment
 

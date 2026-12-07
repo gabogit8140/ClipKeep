@@ -15,6 +15,11 @@ import {
   listVaultItems,
   saveMediaToVault,
 } from './services/offlineVault';
+import {
+  clearPlaybackProgress,
+  getAllPlaybackProgress,
+  type PlaybackProgress,
+} from './services/playbackProgress';
 import type {MediaMode, OfflineMediaItem} from './types/media';
 import {HANDOFF_PULL_URL} from './utils/api';
 import {extractFirstUrl, isSafeHttpUrl} from './utils/format';
@@ -38,6 +43,9 @@ export default function App() {
   const [sharedInitialUrl, setSharedInitialUrl] = useState('');
 
   const [vaultItems, setVaultItems] = useState<OfflineMediaItem[]>([]);
+  const [playbackProgressMap, setPlaybackProgressMap] = useState<Record<string, PlaybackProgress>>(
+    () => getAllPlaybackProgress(),
+  );
   const [storageInfo, setStorageInfo] = useState({usage: 0, quota: 0, persisted: false});
   const [playingItem, setPlayingItem] = useState<OfflineMediaItem | null>(null);
 
@@ -259,11 +267,13 @@ export default function App() {
     setConfirmBusy(true);
     try {
       await deleteVaultItem(pendingDeleteItem.id);
+      clearPlaybackProgress(pendingDeleteItem.id);
+      setPlaybackProgressMap(getAllPlaybackProgress());
       if (playingItem?.id === pendingDeleteItem.id) {
         setPlayingItem(null);
       }
       await refreshVault();
-      showToast(`Removed "${pendingDeleteItem.title}" from Vault.`);
+      showToast(`Deleted "${pendingDeleteItem.title}" from your device.`);
       setPendingDeleteItem(null);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to delete file.');
@@ -384,6 +394,7 @@ export default function App() {
             shortcutSetup={shortcutSetup}
             initialUrl={sharedInitialUrl}
             items={vaultItems}
+            playbackProgressMap={playbackProgressMap}
             storageInfo={storageInfo}
             pullingState={pullingState}
             onStartDownloadToVault={handleStartDownloadToVault}
@@ -459,6 +470,7 @@ export default function App() {
         item={playingItem}
         onClose={() => setPlayingItem(null)}
         onExportFiles={handleExportFiles}
+        onProgressUpdated={() => setPlaybackProgressMap(getAllPlaybackProgress())}
       />
 
       <ConfirmDialog

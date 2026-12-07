@@ -1,5 +1,11 @@
-import React, {useEffect, useRef, useState} from 'react';
-import {Film, Music, Share2, X} from 'lucide-react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {Film, Music, RotateCcw, Share2, X} from 'lucide-react';
+import {
+  clearPlaybackProgress,
+  formatTimestamp,
+  getPlaybackProgress,
+  savePlaybackProgress,
+} from '../services/playbackProgress';
 import type {OfflineMediaItem} from '../types/media';
 import {formatBytes} from '../utils/format';
 
@@ -7,6 +13,7 @@ interface MediaPlayerSheetProps {
   item: OfflineMediaItem | null;
   onClose: () => void;
   onExportFiles: (item: OfflineMediaItem) => Promise<void>;
+  onProgressUpdated?: () => void;
 }
 
 const SPEED_OPTIONS = [1, 1.25, 1.5, 2];
@@ -15,16 +22,34 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
   item,
   onClose,
   onExportFiles,
+  onProgressUpdated,
 }) => {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [playbackRate, setPlaybackRate] = useState(1);
+  const [resumedAt, setResumedAt] = useState<number | null>(null);
+
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
+  const hasRestoredRef = useRef(false);
+  const lastSavedTickRef = useRef(0);
+
+  const persistCurrentTime = useCallback(() => {
+    const el = mediaRef.current;
+    if (!item || !el) return;
+    savePlaybackProgress(item.id, el.currentTime, el.duration);
+    onProgressUpdated?.();
+  }, [item, onProgressUpdated]);
 
   useEffect(() => {
     if (!item || !item.blob) {
       setObjectUrl(null);
+      setResumedAt(null);
       return;
     }
+
+    hasRestoredRef.current = false;
+    lastSavedTickRef.current = 0;
+    const saved = getPlaybackProgress(item.id);
+    setResumedAt(saved ? saved.currentTime : null);
 
     const url = URL.createObjectURL(item.blob);
     setObjectUrl(url);
@@ -46,15 +71,90 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
     }
 
     return () => {
+      if (mediaRef.current) {
+        savePlaybackProgress(item.id, mediaRef.current.currentTime, mediaRef.current.duration);
+        onProgressUpdated?.();
+      }
       URL.revokeObjectURL(url);
     };
-  }, [item]);
+  }, [item, onProgressUpdated]);
+
+  // Save immediately if user switches apps or locks screen on iPhone
+  useEffect(() => {
+    if (!item) return;
+    const handleHide = () => {
+      if (document.visibilityState === 'hidden') {
+        persistCurrentTime();
+      }
+    };
+    const handlePageHide = () => persistCurrentTime();
+
+    document.addEventListener('visibilitychange', handleHide);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleHide);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [item, persistCurrentTime]);
 
   useEffect(() => {
     if (mediaRef.current) {
       mediaRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate]);
+
+  const handleLoadedMetadata = () => {
+    const el = mediaRef.current;
+    if (!item || !el || hasRestoredRef.current) return;
+    hasRestoredRef.current = true;
+
+    const saved = getPlaybackProgress(item.id);
+    if (saved && saved.currentTime >= 2) {
+      const target =
+        Number.isFinite(el.duration) && el.duration > 5
+          ? Math.min(saved.currentTime, Math.max(0, el.duration - 3))
+          : saved.currentTime;
+      if (target >= 2) {
+        try {
+          el.currentTime = target;
+          setResumedAt(target);
+        } catch {
+          // ignore seek errors before buffer ready
+        }
+      }
+    }
+  };
+
+  const handleTimeUpdate = () => {
+    const el = mediaRef.current;
+    if (!item || !el) return;
+    const now = Date.now();
+    if (now - lastSavedTickRef.current >= 2000) {
+      lastSavedTickRef.current = now;
+      savePlaybackProgress(item.id, el.currentTime, el.duration);
+    }
+  };
+
+  const handleEnded = () => {
+    if (!item) return;
+    clearPlaybackProgress(item.id);
+    setResumedAt(null);
+    onProgressUpdated?.();
+  };
+
+  const handleRestartFromBeginning = () => {
+    const el = mediaRef.current;
+    if (!item || !el) return;
+    el.currentTime = 0;
+    clearPlaybackProgress(item.id);
+    setResumedAt(null);
+    onProgressUpdated?.();
+  };
+
+  const handleClose = () => {
+    persistCurrentTime();
+    onClose();
+  };
 
   if (!item || !objectUrl) return null;
 
@@ -64,7 +164,7 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="player-sheet-title"
-      onClick={onClose}
+      onClick={handleClose}
     >
       <div
         className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-2xl sm:p-6 pb-safe"
@@ -74,16 +174,20 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
 
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <h2 id="player-sheet-title" className="font-display text-lg font-bold leading-snug text-slate-900">
+            <h2
+              id="player-sheet-title"
+              className="font-display text-lg font-bold leading-snug text-slate-900"
+            >
               {item.title}
             </h2>
             <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
-              {item.uploader} · {item.ext.toUpperCase()} · {formatBytes(item.size)} · {item.durationString}
+              {item.uploader} · {item.ext.toUpperCase()} · {formatBytes(item.size)}
+              {item.durationString ? ` · ${item.durationString}` : ''}
             </p>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             aria-label="Close player"
             className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
           >
@@ -102,6 +206,11 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
               playsInline
               preload="metadata"
               poster={item.thumbnailDataUrl ?? undefined}
+              onLoadedMetadata={handleLoadedMetadata}
+              onTimeUpdate={handleTimeUpdate}
+              onPause={persistCurrentTime}
+              onSeeked={persistCurrentTime}
+              onEnded={handleEnded}
               className="aspect-video w-full bg-black object-contain"
             />
           ) : (
@@ -125,11 +234,32 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
                 src={objectUrl}
                 controls
                 preload="metadata"
+                onLoadedMetadata={handleLoadedMetadata}
+                onTimeUpdate={handleTimeUpdate}
+                onPause={persistCurrentTime}
+                onSeeked={persistCurrentTime}
+                onEnded={handleEnded}
                 className="w-full"
               />
             </div>
           )}
         </div>
+
+        {resumedAt !== null && resumedAt >= 2 && (
+          <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-700">
+            <span className="font-mono tabular-nums">
+              Resumed at {formatTimestamp(resumedAt)}
+            </span>
+            <button
+              type="button"
+              onClick={handleRestartFromBeginning}
+              className="inline-flex min-h-[36px] items-center gap-1.5 font-medium text-blue-700 hover:underline whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Start Over</span>
+            </button>
+          </div>
+        )}
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
@@ -155,7 +285,7 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
             ) : (
               <Music className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span>Playing from local device storage</span>
+            <span>Playing from Vault · position auto-saved</span>
           </div>
         </div>
 

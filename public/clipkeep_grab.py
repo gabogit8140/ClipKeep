@@ -13,7 +13,7 @@ Runs ONLY when triggered by the "Clipkeep a-Shell" Apple Shortcut:
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Optional
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 import importlib
 import mimetypes
 import os
@@ -198,21 +198,47 @@ def serve_once_and_cleanup(
             )
 
 
+def decode_url_arg(raw: str) -> str:
+    value = raw.strip()
+    if value.lower().startswith(("http%3a", "https%3a")):
+        return unquote(value)
+    return value
+
+
 def main() -> None:
     if len(sys.argv) < 2:
         raise SystemExit(
             "Usage: python3 clipkeep_grab.py <url> [video|audio] [best|1080|720|480] [return_url]"
         )
 
-    raw_url = sys.argv[1].strip()
+    if sys.argv[1].strip() == "--verify":
+        print("Verifying Clipkeep Shortcut & yt-dlp...", flush=True)
+        yt_dlp = ensure_yt_dlp()
+        version = getattr(getattr(yt_dlp, "version", None), "__version__", "ready")
+        print(f"yt-dlp {version} is ready!", flush=True)
+        base_url = decode_url_arg(sys.argv[2]) if len(sys.argv) > 2 else ""
+        if base_url:
+            sep = "&" if "?" in base_url else "?"
+            try:
+                webbrowser.open(f"{base_url}{sep}setupVerified=1&ytdlp={quote(str(version))}")
+            except Exception:
+                pass
+        return
+
+    raw_url = decode_url_arg(sys.argv[1])
     parsed = urlparse(raw_url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise SystemExit("Please provide a valid http:// or https:// URL.")
 
     mode = "audio" if len(sys.argv) > 2 and sys.argv[2] == "audio" else "video"
     quality = sys.argv[3] if len(sys.argv) > 3 else "best"
-    return_url = sys.argv[4].strip() if len(sys.argv) > 4 and sys.argv[4].strip() else None
+    return_url = (
+        decode_url_arg(sys.argv[4])
+        if len(sys.argv) > 4 and sys.argv[4].strip()
+        else None
+    )
 
+    print("Clipkeep starting...", flush=True)
     yt_dlp = ensure_yt_dlp()
     job_dir = tempfile.mkdtemp(prefix="clipkeep_dl_")
     fmt = get_format_selector(mode, quality)

@@ -183,7 +183,7 @@ export default function App() {
           total: null,
           waitingReturn: showFallbackOnMiss ? false : prev.waitingReturn,
           fallbackHint: showFallbackOnMiss
-            ? 'Automatic handoff timed out. Your downloaded file is still in Files → On My iPhone → a-Shell mini.'
+            ? 'Transfer window timed out. Tap Download to Vault again and switch back to Clipkeep once download finishes.'
             : null,
         }));
       } finally {

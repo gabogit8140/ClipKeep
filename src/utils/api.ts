@@ -37,39 +37,32 @@ export function getGitHubPagesBaseUrl(): string {
   return 'https://gabogit8140.github.io/ClipKeep/';
 }
 
-function escapeForDoubleQuotes(value: string): string {
-  return value.replace(/["`$\\]/g, '');
-}
-
 export function buildAShellDownloadToVaultCommand(params: {
   url: string;
   mode: MediaMode;
   quality: VideoQuality;
 }): string {
-  const safeUrl = escapeForDoubleQuotes(params.url.trim());
   const baseUrl = getGitHubPagesBaseUrl();
   const scriptUrl = `${baseUrl}clipkeep_grab.py`;
+  const encodedTargetUrl = encodeURIComponent(params.url.trim());
   // In Safari, auto-reopen Clipkeep with ?pull=1 once download finishes.
   // In standalone Home Screen PWA, stay in the same PWA storage container (switching back auto-pulls).
-  const returnUrl = isStandalonePWA() ? '' : `${baseUrl}?pull=1`;
+  const encodedReturnUrl = isStandalonePWA() ? '' : encodeURIComponent(`${baseUrl}?pull=1`);
 
-  // Two clean newline-separated lines with ZERO semicolons and ZERO && so a-Shell mini's
-  // ios_system parser never splits on ';' and never opens the target URL in YouTube/Safari!
-  const ensureScriptLine = `python3 -c "__import__('urllib.request').request.urlretrieve('${scriptUrl}','clipkeep_grab.py')"`;
-  const runLine = returnUrl
-    ? `python3 clipkeep_grab.py "${safeUrl}" ${params.mode} ${params.quality} "${returnUrl}"`
-    : `python3 clipkeep_grab.py "${safeUrl}" ${params.mode} ${params.quality}`;
-
-  return [ensureScriptLine, runLine].join('\n');
+  // Single command with ZERO newlines, ZERO semicolons, ZERO &&, and percent-encoded URLs
+  // so a-Shell mini's Execute Command runs everything in one Python process and never triggers YouTube/Safari.
+  const bootstrap = `python3 -c "exec(__import__('urllib.request').request.urlopen('${scriptUrl}',timeout=20).read(),{'__name__':'__main__'})"`;
+  return encodedReturnUrl
+    ? `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality} ${encodedReturnUrl}`
+    : `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality}`;
 }
 
 export function buildAShellVerifyCommand(): string {
   const baseUrl = getGitHubPagesBaseUrl();
   const scriptUrl = `${baseUrl}clipkeep_grab.py`;
-  return [
-    'pip install --no-deps -U yt-dlp',
-    `python3 -c "(__import__('urllib.request').request.urlretrieve('${scriptUrl}','clipkeep_grab.py'),__import__('webbrowser').open('${baseUrl}?setupVerified=1&ytdlp='+__import__('urllib.parse').quote(__import__('yt_dlp').version.__version__)))"`,
-  ].join('\n');
+  const encodedBaseUrl = encodeURIComponent(baseUrl);
+  const bootstrap = `python3 -c "exec(__import__('urllib.request').request.urlopen('${scriptUrl}',timeout=20).read(),{'__name__':'__main__'})"`;
+  return `${bootstrap} --verify ${encodedBaseUrl}`;
 }
 
 export function buildAShellShortcutUrl(command: string, shortcutName = SHORTCUT_NAME): string {

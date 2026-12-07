@@ -353,10 +353,10 @@ export const VaultView: React.FC<VaultViewProps> = ({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={onRetryPull}
                 className="min-h-[40px] rounded-lg bg-slate-900 px-3.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap"
               >
-                Pick from Files
+                Retry Transfer
               </button>
               <button
                 type="button"

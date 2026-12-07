@@ -166,8 +166,8 @@ export const IOSSetupView: React.FC<IOSSetupViewProps> = ({shortcutSetup, onGoTo
             </h1>
             <p className="mt-1 text-sm text-slate-600">
               Runs <code className="font-mono text-xs text-slate-900">yt-dlp</code> on demand for a
-              few seconds when you tap download or get a direct URL, then exits immediately — no
-              background process, no server, and no environment variables.
+              few seconds when you tap <strong>Download to Vault</strong>, then exits immediately —
+              no background process, no server, and no environment variables.
             </p>
           </div>
         </div>

@@ -1,4 +1,5 @@
 import type {MediaMode, VideoQuality} from '../types/media';
+import {GRAB_SCRIPT_ZLIB_B64} from './grabScriptPayload';
 
 export const SHORTCUT_NAME = 'Clipkeep a-Shell';
 export const SHORTCUT_CREATE_URL = 'shortcuts://create-shortcut';
@@ -40,21 +41,23 @@ function encodeStrictArg(value: string): string {
   return encodeURIComponent(value).replace(/'/g, '%27');
 }
 
+function buildEmbeddedPythonBootstrap(): string {
+  // Runs embedded clipkeep_grab.py directly in memory — ZERO network fetch to github.io,
+  // ZERO IPv6/DNS stalls, ZERO newlines, ZERO semicolons, and ZERO leftover .py files.
+  return `python3 -c "exec(__import__('zlib').decompress(__import__('base64').urlsafe_b64decode('${GRAB_SCRIPT_ZLIB_B64}')),{'__name__':'__main__'})"`;
+}
+
 export function buildAShellDownloadToVaultCommand(params: {
   url: string;
   mode: MediaMode;
   quality: VideoQuality;
 }): string {
   const baseUrl = getGitHubPagesBaseUrl();
-  const scriptUrl = `${baseUrl}clipkeep_grab.py`;
   const encodedTargetUrl = encodeStrictArg(params.url.trim());
   // In Safari, auto-reopen Clipkeep with ?ready=1&... once download finishes.
   // In standalone Home Screen PWA, stay in the same PWA storage container.
   const encodedReturnBaseUrl = isStandalonePWA() ? '' : encodeStrictArg(baseUrl);
-
-  // Single command with ZERO newlines, ZERO semicolons, ZERO &&, and ZERO '?' in scriptUrl
-  // so a-Shell mini's Execute Command runs everything cleanly in one Python process.
-  const bootstrap = `python3 -c "(print('Fetching Clipkeep...',flush=True),exec(__import__('urllib.request').request.urlopen('${scriptUrl}',timeout=20).read(),{'__name__':'__main__'}))"`;
+  const bootstrap = buildEmbeddedPythonBootstrap();
   return encodedReturnBaseUrl
     ? `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality} ${encodedReturnBaseUrl}`
     : `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality}`;
@@ -62,10 +65,8 @@ export function buildAShellDownloadToVaultCommand(params: {
 
 export function buildAShellVerifyCommand(): string {
   const baseUrl = getGitHubPagesBaseUrl();
-  const scriptUrl = `${baseUrl}clipkeep_grab.py`;
   const encodedBaseUrl = encodeStrictArg(baseUrl);
-  const bootstrap = `python3 -c "(print('Fetching Clipkeep...',flush=True),exec(__import__('urllib.request').request.urlopen('${scriptUrl}',timeout=20).read(),{'__name__':'__main__'}))"`;
-  return `${bootstrap} --verify ${encodedBaseUrl}`;
+  return `${buildEmbeddedPythonBootstrap()} --verify ${encodedBaseUrl}`;
 }
 
 /**

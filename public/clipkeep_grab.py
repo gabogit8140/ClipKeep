@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-from typing import Optional, Tuple
-from urllib.parse import quote, unquote, urlencode, urlparse
+from typing import Tuple
+from urllib.parse import quote, unquote, urlparse
 import importlib
 import os
 import re
@@ -100,40 +100,56 @@ def run_download(yt_dlp, raw_url: str, mode: str, quality: str, allow_merge: boo
         "no_warnings": True,
         "noplaylist": True,
         "socket_timeout": 30,
+        # Disable external JS/WebView runtimes so a-Shell mini never pops open a YouTube error window
+        "js_runtimes": {},
         "outtmpl": os.path.join(job_dir, "%(title).80s [%(id)s].%(ext)s"),
         "restrictfilenames": False,
     }
     opts.update(build_format_opts(mode, quality, allow_merge))
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(raw_url, download=True)
-        if not info:
-            raise RuntimeError("yt-dlp could not extract media from this URL.")
-        fp = None
-        req = info.get("requested_downloads") or []
-        if req and isinstance(req[0], dict):
-            fp = req[0].get("filepath") or req[0].get("_filename")
-        if not fp:
-            fp = ydl.prepare_filename(info)
-        if (not fp or not os.path.isfile(fp)) and mode == "video" and allow_merge:
-            alt = os.path.splitext(fp or "")[0] + ".mp4"
-            if os.path.isfile(alt):
-                fp = alt
-        if not fp or not os.path.isfile(fp):
-            files = [
-                os.path.join(job_dir, f)
-                for f in os.listdir(job_dir)
-                if not f.endswith(".part") and os.path.isfile(os.path.join(job_dir, f))
-            ]
-            if files:
-                fp = max(files, key=os.path.getsize)
-        if not fp or not os.path.isfile(fp):
-            raise RuntimeError("Downloaded file could not be located.")
-        return info, fp
+
+    # Block any accidental webbrowser.open calls during extraction so focus stays on a-Shell mini
+    orig_open = webbrowser.open
+    orig_open_new = webbrowser.open_new
+    orig_open_tab = webbrowser.open_new_tab
+    webbrowser.open = lambda *a, **k: False  # type: ignore
+    webbrowser.open_new = lambda *a, **k: False  # type: ignore
+    webbrowser.open_new_tab = lambda *a, **k: False  # type: ignore
+
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(raw_url, download=True)
+            if not info:
+                raise RuntimeError("yt-dlp could not extract media from this URL.")
+            fp = None
+            req = info.get("requested_downloads") or []
+            if req and isinstance(req[0], dict):
+                fp = req[0].get("filepath") or req[0].get("_filename")
+            if not fp:
+                fp = ydl.prepare_filename(info)
+            if (not fp or not os.path.isfile(fp)) and mode == "video" and allow_merge:
+                alt = os.path.splitext(fp or "")[0] + ".mp4"
+                if os.path.isfile(alt):
+                    fp = alt
+            if not fp or not os.path.isfile(fp):
+                files = [
+                    os.path.join(job_dir, f)
+                    for f in os.listdir(job_dir)
+                    if not f.endswith(".part") and os.path.isfile(os.path.join(job_dir, f))
+                ]
+                if files:
+                    fp = max(files, key=os.path.getsize)
+            if not fp or not os.path.isfile(fp):
+                raise RuntimeError("Downloaded file could not be located.")
+            return info, fp
+    finally:
+        webbrowser.open = orig_open
+        webbrowser.open_new = orig_open_new
+        webbrowser.open_new_tab = orig_open_tab
 
 
 def main() -> None:
     if len(sys.argv) < 2:
-        raise SystemExit("Usage: clipkeep_grab.py <url> [video|audio] [best|1080|720|480] [return_base_url]")
+        raise SystemExit("Usage: clipkeep_grab.py <url> [video|audio] [best|1080|720|480]")
     if sys.argv[1].strip() == "--verify":
         print("Updating & verifying yt-dlp...", flush=True)
         yt_dlp = ensure_yt_dlp(force_upgrade=True)
@@ -154,7 +170,6 @@ def main() -> None:
         raise SystemExit("Please provide a valid http:// or https:// URL.")
     mode = "audio" if len(sys.argv) > 2 and sys.argv[2] == "audio" else "video"
     quality = sys.argv[3] if len(sys.argv) > 3 else "best"
-    ret_base: Optional[str] = decode_url_arg(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4].strip() else None
 
     print("Clipkeep starting...", flush=True)
     yt_dlp = ensure_yt_dlp()
@@ -175,25 +190,14 @@ def main() -> None:
                 raise
         ext = os.path.splitext(fp)[1].lstrip(".").lower() or info.get("ext") or ("m4a" if mode == "audio" else "mp4")
         title = str(info.get("title") or os.path.splitext(os.path.basename(fp))[0])[:100]
-        uploader = str(info.get("uploader") or info.get("channel") or parsed.hostname)[:50]
-        raw_dur = str(info.get("duration_string") or "")[:20]
         res = extract_resolution_label(info) if mode == "video" else ""
-        dur = f"{res} · {raw_dur}" if res and raw_dur else (res or raw_dur)
         final_name, final_path = unique_inbox_path(sanitize_filename(title, ext))
         shutil.move(fp, final_path)
     finally:
         shutil.rmtree(job_dir, ignore_errors=True)
 
-    print(f"Ready{f' ({res})' if res else ''} -> Clipkeep_Inbox/{final_name}", flush=True)
-    if ret_base:
-        q = urlencode({"ready": "1", "title": title, "uploader": uploader, "duration": dur, "filename": final_name, "mode": mode, "ext": ext, "source": raw_url[:240]})
-        sep = "&" if "?" in ret_base else "?"
-        try:
-            webbrowser.open(f"{ret_base}{sep}{q}")
-        except Exception:
-            pass
-    else:
-        print("Switch back to Clipkeep and tap 'Move into Vault'.", flush=True)
+    print(f"Done{f' ({res})' if res else ''}! Saved to Clipkeep_Inbox/{final_name}", flush=True)
+    print("Switch back to Clipkeep and tap 'Move into Vault'.", flush=True)
 
 
 if __name__ == "__main__":

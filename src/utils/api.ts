@@ -52,15 +52,9 @@ export function buildAShellDownloadToVaultCommand(params: {
   mode: MediaMode;
   quality: VideoQuality;
 }): string {
-  const baseUrl = getGitHubPagesBaseUrl();
   const encodedTargetUrl = encodeStrictArg(params.url.trim());
-  // In Safari, auto-reopen Clipkeep with ?ready=1&... once download finishes.
-  // In standalone Home Screen PWA, stay in the same PWA storage container.
-  const encodedReturnBaseUrl = isStandalonePWA() ? '' : encodeStrictArg(baseUrl);
   const bootstrap = buildEmbeddedPythonBootstrap();
-  return encodedReturnBaseUrl
-    ? `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality} ${encodedReturnBaseUrl}`
-    : `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality}`;
+  return `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality}`;
 }
 
 export function buildAShellVerifyCommand(): string {

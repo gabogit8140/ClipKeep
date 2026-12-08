@@ -4,9 +4,9 @@ Clipkeep One-Shot Media Downloader for a-Shell mini (iPhone / iPad)
 
 Runs ONLY when triggered by the "Clipkeep a-Shell" Apple Shortcut:
   1. Downloads the requested video/audio via yt-dlp into ~/Documents/Clipkeep_Inbox
-     - Uses true 1080p/4K adaptive video+audio merging (H.264/HEVC + AAC MP4)
-       automatically when ffmpeg is available in a-Shell mini
-     - Falls back cleanly to progressive MP4 if ffmpeg is unavailable
+     - Requests true 1080p/4K adaptive video+audio streams (H.264/HEVC + AAC MP4)
+       merged via a-Shell mini's built-in ffmpeg, with automatic fallback to
+       single-file progressive MP4 if merging is unavailable
   2. Returns to Clipkeep with the file metadata so you can move it straight
      into Clipkeep's Offline Vault (no local HTTP server, no mixed-content
      blocks, and nothing left running in the background)
@@ -22,7 +22,6 @@ import re
 import runpy
 import shutil
 import site
-import subprocess
 import sys
 import tempfile
 import webbrowser
@@ -63,21 +62,6 @@ def ensure_yt_dlp():
     return yt_dlp
 
 
-def has_ffmpeg() -> bool:
-    if shutil.which("ffmpeg"):
-        return True
-    try:
-        proc = subprocess.run(
-            ["ffmpeg", "-version"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-        )
-        return proc.returncode == 0
-    except Exception:
-        return False
-
-
 def get_format_selector(mode: str, quality: str, allow_merge: bool) -> str:
     if mode == "audio":
         return "bestaudio[ext=m4a]/bestaudio/best"
@@ -116,7 +100,7 @@ def get_format_selector(mode: str, quality: str, allow_merge: bool) -> str:
             "b[ext=mp4]/b"
         )
 
-    # Fallback when ffmpeg is unavailable: single-file progressive streams only
+    # Fallback when ffmpeg merge is unavailable: single-file progressive streams only
     if quality == "1080":
         return "best[ext=mp4][height<=1080]/best[height<=1080]/best"
     if quality == "720":
@@ -170,6 +154,7 @@ def run_download(yt_dlp, raw_url: str, mode: str, quality: str, allow_merge: boo
         "quiet": False,
         "no_warnings": True,
         "noplaylist": True,
+        "socket_timeout": 30,
         "format": fmt,
         "outtmpl": os.path.join(job_dir, "%(title).80s [%(id)s].%(ext)s"),
         "restrictfilenames": False,
@@ -196,13 +181,11 @@ def run_download(yt_dlp, raw_url: str, mode: str, quality: str, allow_merge: boo
             file_path = ydl.prepare_filename(info)
 
         if (not file_path or not os.path.isfile(file_path)) and mode == "video" and allow_merge:
-            # yt-dlp sometimes changes the final extension to .mp4 after merging
             mp4_candidate = os.path.splitext(file_path or "")[0] + ".mp4"
             if os.path.isfile(mp4_candidate):
                 file_path = mp4_candidate
 
         if not file_path or not os.path.isfile(file_path):
-            # Last resort: pick the largest non-part file in job_dir
             candidates = [
                 os.path.join(job_dir, name)
                 for name in os.listdir(job_dir)
@@ -227,11 +210,7 @@ def main() -> None:
         print("Verifying Clipkeep Shortcut & yt-dlp...", flush=True)
         yt_dlp = ensure_yt_dlp()
         version = getattr(getattr(yt_dlp, "version", None), "__version__", "ready")
-        ffmpeg_ok = has_ffmpeg()
-        print(
-            f"yt-dlp {version} is ready! (HD merge ffmpeg: {'available' if ffmpeg_ok else 'not found'})",
-            flush=True,
-        )
+        print(f"yt-dlp {version} is ready!", flush=True)
         base_url = decode_url_arg(sys.argv[2]) if len(sys.argv) > 2 else ""
         if base_url:
             sep = "&" if "?" in base_url else "?"
@@ -256,28 +235,25 @@ def main() -> None:
 
     print("Clipkeep starting...", flush=True)
     yt_dlp = ensure_yt_dlp()
-    ffmpeg_ok = has_ffmpeg()
     job_dir = tempfile.mkdtemp(prefix="clipkeep_dl_")
+    allow_merge = mode == "video" and bool(shutil.which("ffmpeg"))
 
     if mode == "video":
-        if ffmpeg_ok:
-            print(f"Downloading true HD video ({quality}) with ffmpeg merge...", flush=True)
-        else:
-            print(
-                f"Downloading video ({quality}) without ffmpeg (YouTube caps single-file streams at 360p/720p)...",
-                flush=True,
-            )
+        print(
+            f"Downloading video ({quality}) via yt-dlp{' + ffmpeg HD merge' if allow_merge else ''}...",
+            flush=True,
+        )
     else:
         print("Downloading audio via yt-dlp...", flush=True)
 
     try:
         try:
             info, file_path = run_download(
-                yt_dlp, raw_url, mode, quality, allow_merge=ffmpeg_ok, job_dir=job_dir
+                yt_dlp, raw_url, mode, quality, allow_merge=allow_merge, job_dir=job_dir
             )
         except Exception as exc:
-            if mode == "video" and ffmpeg_ok:
-                print(f"HD merge fallback ({exc}); retrying progressive MP4...", flush=True)
+            if mode == "video" and allow_merge:
+                print(f"HD merge fallback ({exc}); retrying single-file MP4...", flush=True)
                 shutil.rmtree(job_dir, ignore_errors=True)
                 job_dir = tempfile.mkdtemp(prefix="clipkeep_dl_")
                 info, file_path = run_download(
@@ -338,4 +314,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print(f"Clipkeep error: {exc}", flush=True)
+        raise

@@ -14,13 +14,14 @@ import webbrowser
 INBOX_DIR = os.path.join(os.path.expanduser("~/Documents"), "Clipkeep_Inbox")
 
 
-def ensure_yt_dlp():
-    try:
-        import yt_dlp  # type: ignore
-        return yt_dlp
-    except ImportError:
-        pass
-    print("Installing yt-dlp in a-Shell mini (first time only)...", flush=True)
+def ensure_yt_dlp(force_upgrade: bool = False):
+    if not force_upgrade:
+        try:
+            import yt_dlp  # type: ignore
+            return yt_dlp
+        except ImportError:
+            pass
+    print("Updating yt-dlp in a-Shell mini...", flush=True)
     orig = sys.argv[:]
     for args in (["pip", "install", "--no-deps", "-U", "yt-dlp"], ["pip", "install", "-U", "yt-dlp"]):
         try:
@@ -42,18 +43,23 @@ def ensure_yt_dlp():
     return yt_dlp
 
 
-def get_format_selector(mode: str, quality: str, allow_merge: bool) -> str:
+def build_format_opts(mode: str, quality: str, allow_merge: bool) -> dict:
     if mode == "audio":
-        return "bestaudio[ext=m4a]/bestaudio/best"
+        return {"format": "ba[ext=m4a]/ba/b"}
     h = f"[height<={quality}]" if quality in ("1080", "720", "480") else ""
+    sort_pref = ["vcodec:h264", "acodec:m4a", "ext:mp4:m4a"]
+    if quality in ("1080", "720", "480"):
+        sort_pref = [f"res:{quality}"] + sort_pref
     if allow_merge:
-        return (
-            f"bv*{h}[ext=mp4][vcodec^=avc1]+ba[ext=m4a]/"
-            f"bv*{h}[ext=mp4][vcodec^=hvc1]+ba[ext=m4a]/"
-            f"bv*{h}[ext=mp4]+ba[ext=m4a]/"
-            f"bv*{h}+ba/b{h}[ext=mp4]/b{h}/b"
-        )
-    return f"best[ext=mp4]{h}/best{h}/best"
+        return {
+            "format": f"bv*{h}+ba/b{h}/bv*+ba/b",
+            "format_sort": sort_pref,
+            "merge_output_format": "mp4",
+        }
+    return {
+        "format": f"b{h}[ext=mp4]/b{h}/b",
+        "format_sort": sort_pref,
+    }
 
 
 def sanitize_filename(name: str, ext: str) -> str:
@@ -94,17 +100,14 @@ def run_download(yt_dlp, raw_url: str, mode: str, quality: str, allow_merge: boo
         "no_warnings": True,
         "noplaylist": True,
         "socket_timeout": 30,
-        "format": get_format_selector(mode, quality, allow_merge),
         "outtmpl": os.path.join(job_dir, "%(title).80s [%(id)s].%(ext)s"),
         "restrictfilenames": False,
-        "extractor_args": {"youtube": {"player_client": ["ios", "android", "web"]}},
     }
-    if mode == "video" and allow_merge:
-        opts["merge_output_format"] = "mp4"
+    opts.update(build_format_opts(mode, quality, allow_merge))
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(raw_url, download=True)
         if not info:
-            raise SystemExit("yt-dlp could not extract media from this URL.")
+            raise RuntimeError("yt-dlp could not extract media from this URL.")
         fp = None
         req = info.get("requested_downloads") or []
         if req and isinstance(req[0], dict):
@@ -124,7 +127,7 @@ def run_download(yt_dlp, raw_url: str, mode: str, quality: str, allow_merge: boo
             if files:
                 fp = max(files, key=os.path.getsize)
         if not fp or not os.path.isfile(fp):
-            raise SystemExit("Downloaded file could not be located.")
+            raise RuntimeError("Downloaded file could not be located.")
         return info, fp
 
 
@@ -132,8 +135,8 @@ def main() -> None:
     if len(sys.argv) < 2:
         raise SystemExit("Usage: clipkeep_grab.py <url> [video|audio] [best|1080|720|480] [return_base_url]")
     if sys.argv[1].strip() == "--verify":
-        print("Verifying Clipkeep Shortcut & yt-dlp...", flush=True)
-        yt_dlp = ensure_yt_dlp()
+        print("Updating & verifying yt-dlp...", flush=True)
+        yt_dlp = ensure_yt_dlp(force_upgrade=True)
         ver = getattr(getattr(yt_dlp, "version", None), "__version__", "ready")
         print(f"yt-dlp {ver} is ready!", flush=True)
         base = decode_url_arg(sys.argv[2]) if len(sys.argv) > 2 else ""
@@ -164,7 +167,7 @@ def main() -> None:
             info, fp = run_download(yt_dlp, raw_url, mode, quality, allow_merge, job_dir)
         except Exception as exc:
             if allow_merge:
-                print(f"Retrying single-file MP4 ({exc})...", flush=True)
+                print(f"HD merge unavailable ({exc}); retrying single-file stream...", flush=True)
                 shutil.rmtree(job_dir, ignore_errors=True)
                 job_dir = tempfile.mkdtemp(prefix="clipkeep_dl_")
                 info, fp = run_download(yt_dlp, raw_url, mode, quality, False, job_dir)
@@ -199,5 +202,6 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as exc:
-        print(f"Clipkeep error: {exc}", flush=True)
-        raise
+        print(f"\nDownload failed: {exc}", flush=True)
+        print("Tip: Open Setup -> Install yt-dlp & Verify Shortcut to update yt-dlp.", flush=True)
+        sys.exit(1)

@@ -31,13 +31,21 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const hasRestoredRef = useRef(false);
   const lastSavedTickRef = useRef(0);
+  const onProgressUpdatedRef = useRef(onProgressUpdated);
+  onProgressUpdatedRef.current = onProgressUpdated;
 
-  const persistCurrentTime = useCallback(() => {
+  const saveCurrentTimeOnly = useCallback(() => {
     const el = mediaRef.current;
     if (!item || !el) return;
     savePlaybackProgress(item.id, el.currentTime, el.duration);
-    onProgressUpdated?.();
-  }, [item, onProgressUpdated]);
+  }, [item]);
+
+  const persistCurrentTimeAndNotify = useCallback(() => {
+    const el = mediaRef.current;
+    if (!item || !el) return;
+    savePlaybackProgress(item.id, el.currentTime, el.duration);
+    onProgressUpdatedRef.current?.();
+  }, [item]);
 
   useEffect(() => {
     if (!item || !item.blob) {
@@ -73,21 +81,21 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
     return () => {
       if (mediaRef.current) {
         savePlaybackProgress(item.id, mediaRef.current.currentTime, mediaRef.current.duration);
-        onProgressUpdated?.();
+        onProgressUpdatedRef.current?.();
       }
       URL.revokeObjectURL(url);
     };
-  }, [item, onProgressUpdated]);
+  }, [item]);
 
-  // Save immediately if user switches apps or locks screen on iPhone
+  // Save immediately if user switches apps or locks screen on iPhone/iPad
   useEffect(() => {
     if (!item) return;
     const handleHide = () => {
       if (document.visibilityState === 'hidden') {
-        persistCurrentTime();
+        persistCurrentTimeAndNotify();
       }
     };
-    const handlePageHide = () => persistCurrentTime();
+    const handlePageHide = () => persistCurrentTimeAndNotify();
 
     document.addEventListener('visibilitychange', handleHide);
     window.addEventListener('pagehide', handlePageHide);
@@ -95,7 +103,7 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
       document.removeEventListener('visibilitychange', handleHide);
       window.removeEventListener('pagehide', handlePageHide);
     };
-  }, [item, persistCurrentTime]);
+  }, [item, persistCurrentTimeAndNotify]);
 
   useEffect(() => {
     if (mediaRef.current) {
@@ -139,7 +147,7 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
     if (!item) return;
     clearPlaybackProgress(item.id);
     setResumedAt(null);
-    onProgressUpdated?.();
+    onProgressUpdatedRef.current?.();
   };
 
   const handleRestartFromBeginning = () => {
@@ -148,11 +156,11 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
     el.currentTime = 0;
     clearPlaybackProgress(item.id);
     setResumedAt(null);
-    onProgressUpdated?.();
+    onProgressUpdatedRef.current?.();
   };
 
   const handleClose = () => {
-    persistCurrentTime();
+    persistCurrentTimeAndNotify();
     onClose();
   };
 
@@ -208,8 +216,8 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
               poster={item.thumbnailDataUrl ?? undefined}
               onLoadedMetadata={handleLoadedMetadata}
               onTimeUpdate={handleTimeUpdate}
-              onPause={persistCurrentTime}
-              onSeeked={persistCurrentTime}
+              onPause={persistCurrentTimeAndNotify}
+              onSeeked={saveCurrentTimeOnly}
               onEnded={handleEnded}
               className="aspect-video w-full bg-black object-contain"
             />
@@ -236,8 +244,8 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
                 preload="metadata"
                 onLoadedMetadata={handleLoadedMetadata}
                 onTimeUpdate={handleTimeUpdate}
-                onPause={persistCurrentTime}
-                onSeeked={persistCurrentTime}
+                onPause={persistCurrentTimeAndNotify}
+                onSeeked={saveCurrentTimeOnly}
                 onEnded={handleEnded}
                 className="w-full"
               />

@@ -157,14 +157,25 @@ export default function App() {
     });
   };
 
-  const handleExportFiles = async (item: OfflineMediaItem) => {
-    const method = await exportMediaToFiles(item);
-    showToast(
-      method === 'shared'
-        ? 'Opened iOS Share Sheet — choose Save to Files or iCloud Drive.'
-        : `Downloaded "${item.filename}".`,
-    );
-  };
+  const handleClosePlayer = useCallback(() => {
+    setPlayingItem(null);
+  }, []);
+
+  const handleProgressUpdated = useCallback(() => {
+    setPlaybackProgressMap(getAllPlaybackProgress());
+  }, []);
+
+  const handleExportFiles = useCallback(
+    async (item: OfflineMediaItem) => {
+      const method = await exportMediaToFiles(item);
+      showToast(
+        method === 'shared'
+          ? 'Opened iOS Share Sheet — choose Save to Files or iCloud Drive.'
+          : `Downloaded "${item.filename}".`,
+      );
+    },
+    [showToast],
+  );
 
   const handleConfirmDelete = async () => {
     if (!pendingDeleteItem) return;
@@ -386,9 +397,9 @@ export default function App() {
 
       <MediaPlayerSheet
         item={playingItem}
-        onClose={() => setPlayingItem(null)}
+        onClose={handleClosePlayer}
         onExportFiles={handleExportFiles}
-        onProgressUpdated={() => setPlaybackProgressMap(getAllPlaybackProgress())}
+        onProgressUpdated={handleProgressUpdated}
       />
 
       <ConfirmDialog

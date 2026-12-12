@@ -13,7 +13,9 @@ import {
   exportMediaToFiles,
   getStorageEstimate,
   listVaultItems,
+  probeMediaDuration,
   saveMediaToVault,
+  updateVaultItemDuration,
 } from './services/offlineVault';
 import {
   clearPlaybackProgress,
@@ -86,6 +88,26 @@ export default function App() {
       const [items, estimate] = await Promise.all([listVaultItems(), getStorageEstimate()]);
       setVaultItems(items);
       setStorageInfo(estimate);
+
+      // Backfill duration for any existing Vault items that don't have one stored yet
+      const missingDuration = items.filter(
+        (item) => (!item.duration || item.duration <= 0) && Boolean(item.blob),
+      );
+      if (missingDuration.length > 0) {
+        let updatedAny = false;
+        for (const item of missingDuration) {
+          if (!item.blob) continue;
+          const probed = await probeMediaDuration(item.blob, item.mode);
+          if (probed.duration && probed.duration > 0) {
+            const changed = await updateVaultItemDuration(item.id, probed.duration);
+            if (changed) updatedAny = true;
+          }
+        }
+        if (updatedAny) {
+          const refreshed = await listVaultItems();
+          setVaultItems(refreshed);
+        }
+      }
     } catch {
       // IndexedDB unavailable in strict private mode
     }
@@ -165,6 +187,18 @@ export default function App() {
     setPlaybackProgressMap(getAllPlaybackProgress());
   }, []);
 
+  const handleDurationDetected = useCallback(async (itemId: string, durationSeconds: number) => {
+    try {
+      const changed = await updateVaultItemDuration(itemId, durationSeconds);
+      if (changed) {
+        const refreshed = await listVaultItems();
+        setVaultItems(refreshed);
+      }
+    } catch {
+      // ignore metadata backfill failures
+    }
+  }, []);
+
   const handleExportFiles = useCallback(
     async (item: OfflineMediaItem) => {
       const method = await exportMediaToFiles(item);
@@ -224,6 +258,8 @@ export default function App() {
         file.type.startsWith('audio/') ||
         ['m4a', 'mp3', 'aac', 'wav', 'ogg', 'opus', 'flac'].includes(ext);
       const fallbackTitle = file.name.replace(/\.[^.]+$/, '') || 'Imported Media';
+      const itemMode: MediaMode = isAudio ? 'audio' : 'video';
+      const probed = await probeMediaDuration(file, itemMode);
 
       const offlineItem: OfflineMediaItem = {
         id: `vault-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
@@ -232,13 +268,14 @@ export default function App() {
         extractor: fromInboxMove ? 'a-Shell mini' : 'Local File',
         sourceUrl: (usePendingMeta && pendingDownload.sourceUrl) || '',
         directStreamUrl: null,
-        mode: isAudio ? 'audio' : 'video',
+        mode: itemMode,
         ext,
         mimeType: file.type || (isAudio ? 'audio/mp4' : 'video/mp4'),
         filename: file.name,
         size: file.size,
-        duration: null,
-        durationString: (usePendingMeta && pendingDownload.duration) || 'Offline',
+        duration: probed.duration,
+        durationString:
+          probed.durationString || (usePendingMeta && pendingDownload.duration) || '',
         thumbnailDataUrl: null,
         savedAt: Date.now(),
         blob: file,
@@ -400,6 +437,7 @@ export default function App() {
         onClose={handleClosePlayer}
         onExportFiles={handleExportFiles}
         onProgressUpdated={handleProgressUpdated}
+        onDurationDetected={handleDurationDetected}
       />
 
       <ConfirmDialog

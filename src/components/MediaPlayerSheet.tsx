@@ -14,6 +14,7 @@ interface MediaPlayerSheetProps {
   onClose: () => void;
   onExportFiles: (item: OfflineMediaItem) => Promise<void>;
   onProgressUpdated?: () => void;
+  onDurationDetected?: (itemId: string, durationSeconds: number) => void;
 }
 
 const SPEED_OPTIONS = [1, 1.25, 1.5, 2];
@@ -23,6 +24,7 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
   onClose,
   onExportFiles,
   onProgressUpdated,
+  onDurationDetected,
 }) => {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -33,6 +35,8 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
   const lastSavedTickRef = useRef(0);
   const onProgressUpdatedRef = useRef(onProgressUpdated);
   onProgressUpdatedRef.current = onProgressUpdated;
+  const onDurationDetectedRef = useRef(onDurationDetected);
+  onDurationDetectedRef.current = onDurationDetected;
 
   const saveCurrentTimeOnly = useCallback(() => {
     const el = mediaRef.current;
@@ -116,6 +120,10 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
     if (!item || !el || hasRestoredRef.current) return;
     hasRestoredRef.current = true;
 
+    if (Number.isFinite(el.duration) && el.duration > 0 && (!item.duration || item.duration <= 0)) {
+      onDurationDetectedRef.current?.(item.id, el.duration);
+    }
+
     const saved = getPlaybackProgress(item.id);
     if (saved && saved.currentTime >= 2) {
       const target =
@@ -190,7 +198,11 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
             </h2>
             <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
               {item.uploader} · {item.ext.toUpperCase()} · {formatBytes(item.size)}
-              {item.durationString ? ` · ${item.durationString}` : ''}
+              {item.duration && item.duration > 0
+                ? ` · ${formatTimestamp(item.duration)}`
+                : item.durationString && item.durationString.toLowerCase() !== 'offline'
+                  ? ` · ${item.durationString}`
+                  : ''}
             </p>
           </div>
           <button

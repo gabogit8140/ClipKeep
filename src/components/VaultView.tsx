@@ -513,6 +513,12 @@ export const VaultView: React.FC<VaultViewProps> = ({
                 hasResume && progress && progress.duration > 0
                   ? Math.min(100, Math.max(4, Math.round((progress.currentTime / progress.duration) * 100)))
                   : 0;
+              const displayDuration =
+                item.duration && item.duration > 0
+                  ? formatTimestamp(item.duration)
+                  : item.durationString && item.durationString.toLowerCase() !== 'offline'
+                    ? item.durationString
+                    : '';
 
               return (
                 <article
@@ -551,6 +557,11 @@ export const VaultView: React.FC<VaultViewProps> = ({
                           <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
                         </span>
                       </div>
+                      {displayDuration && (
+                        <span className="absolute bottom-1.5 right-1.5 rounded bg-slate-950/80 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-white tabular-nums">
+                          {displayDuration}
+                        </span>
+                      )}
                       {progressPct > 0 && (
                         <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-950/50">
                           <div
@@ -574,7 +585,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
                       <p className="mt-1 truncate text-xs text-slate-500">{item.uploader}</p>
                       <p className="mt-1 font-mono text-xs text-slate-500 tabular-nums">
                         {item.ext.toUpperCase()} · {formatBytes(item.size)}
-                        {item.durationString ? ` · ${item.durationString}` : ''}
+                        {displayDuration ? ` · ${displayDuration}` : ''}
                         {item.savedAt ? ` · ${formatSavedDate(item.savedAt)}` : ''}
                       </p>
                     </div>

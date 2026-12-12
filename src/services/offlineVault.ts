@@ -1,6 +1,7 @@
 import {openDB} from 'idb';
 import type {IDBPDatabase} from 'idb';
-import type {OfflineMediaItem} from '../types/media';
+import type {MediaMode, OfflineMediaItem} from '../types/media';
+import {formatTimestamp} from './playbackProgress';
 
 const DB_NAME = 'clipkeep-offline-vault';
 const DB_VERSION = 1;
@@ -52,10 +53,71 @@ export async function getStorageEstimate(): Promise<{usage: number; quota: numbe
   }
 }
 
+export function probeMediaDuration(
+  blob: Blob,
+  mode: MediaMode,
+): Promise<{duration: number | null; durationString: string}> {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') {
+    return Promise.resolve({duration: null, durationString: ''});
+  }
+
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const el = document.createElement(mode === 'audio' ? 'audio' : 'video');
+    el.preload = 'metadata';
+    el.muted = true;
+    if (el instanceof HTMLVideoElement) {
+      el.playsInline = true;
+    }
+
+    let settled = false;
+    const finish = (seconds: number | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      el.removeAttribute('src');
+      el.load();
+      URL.revokeObjectURL(url);
+      if (seconds !== null && Number.isFinite(seconds) && seconds > 0) {
+        const rounded = Math.round(seconds);
+        resolve({duration: rounded, durationString: formatTimestamp(rounded)});
+      } else {
+        resolve({duration: null, durationString: ''});
+      }
+    };
+
+    const timer = window.setTimeout(() => finish(null), 6000);
+    el.onloadedmetadata = () => finish(el.duration);
+    el.onerror = () => finish(null);
+    el.src = url;
+  });
+}
+
 export async function saveMediaToVault(item: OfflineMediaItem): Promise<void> {
   await requestPersistentStorage();
   const db = await getDb();
   await db.put(STORE_NAME, item);
+}
+
+export async function updateVaultItemDuration(
+  id: string,
+  durationSeconds: number,
+): Promise<boolean> {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return false;
+  const db = await getDb();
+  const existing = (await db.get(STORE_NAME, id)) as OfflineMediaItem | undefined;
+  if (!existing) return false;
+  const rounded = Math.round(durationSeconds);
+  const formatted = formatTimestamp(rounded);
+  if (existing.duration === rounded && existing.durationString === formatted) {
+    return false;
+  }
+  await db.put(STORE_NAME, {
+    ...existing,
+    duration: rounded,
+    durationString: formatted,
+  });
+  return true;
 }
 
 export async function listVaultItems(): Promise<OfflineMediaItem[]> {
@@ -82,8 +144,9 @@ export async function exportMediaToFiles(item: OfflineMediaItem): Promise<'share
     navigator.canShare({files: [file]})
   ) {
     try {
+      // Pass ONLY {files: [file]} — omitting title/text prevents iOS Share Sheet
+      // from creating an extra .txt file alongside the video when saving to Drive/Files.
       await navigator.share({
-        title: item.title,
         files: [file],
       });
       return 'shared';

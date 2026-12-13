@@ -53,17 +53,16 @@ export function sanitizeBookmarkName(name: string): string {
   return name.replace(/["'`;$&|\\\r\n]+/g, '').trim();
 }
 
-function buildJumpPrefix(icloudFolder?: string | null): string {
+function buildTildeBookmarkArg(icloudFolder?: string | null): string {
   const clean = sanitizeBookmarkName(icloudFolder || '');
   if (!clean) return '';
-  const target = /^[A-Za-z0-9._-]+$/.test(clean) ? clean : `"${clean}"`;
-  // Reset to ~/Documents first so a failed jump never leaves cwd in a stale external folder
-  return `cd ~/Documents; jump ${target}; `;
+  // Pass ~Bookmark as a direct shell arg so a-Shell expands it (no semicolons — Execute Command runs a single command)
+  return /^[A-Za-z0-9._-]+$/.test(clean) ? ` ~${clean}` : '';
 }
 
 function buildEmbeddedPythonBootstrap(): string {
   // Runs embedded clipkeep_grab.py directly in memory — ZERO network fetch to github.io,
-  // ZERO IPv6/DNS stalls, ZERO newlines, ZERO semicolons inside -c, and ZERO leftover .py files.
+  // ZERO IPv6/DNS stalls, ZERO newlines, ZERO semicolons, and ZERO leftover .py files.
   return `python3 -c "exec(__import__('zlib').decompress(__import__('base64').urlsafe_b64decode('${GRAB_SCRIPT_ZLIB_B64}')),{'__name__':'__main__'})"`;
 }
 
@@ -75,9 +74,11 @@ export function buildAShellDownloadToVaultCommand(params: {
 }): string {
   const encodedTargetUrl = encodeStrictArg(params.url.trim());
   const bootstrap = buildEmbeddedPythonBootstrap();
-  const jumpPrefix = buildJumpPrefix(params.icloudFolder);
-  const syncFlag = jumpPrefix ? ' --sync' : '';
-  return `${jumpPrefix}${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality}${syncFlag}`;
+  const cleanFolder = sanitizeBookmarkName(params.icloudFolder || '');
+  const syncArgs = cleanFolder
+    ? ` --sync ${encodeStrictArg(cleanFolder)}${buildTildeBookmarkArg(cleanFolder)}`
+    : '';
+  return `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality}${syncArgs}`;
 }
 
 export function buildAShellVerifyCommand(): string {
@@ -98,14 +99,14 @@ export function buildAShellVerifyICloudCommand(folderName: string): string {
   const cleanFolder = sanitizeBookmarkName(folderName) || 'Clipkeep';
   const baseUrl = getGitHubPagesBaseUrl();
   const standaloneFlag = isStandalonePWA() ? '1' : '0';
-  return `${buildJumpPrefix(cleanFolder)}${buildEmbeddedPythonBootstrap()} --check-sync ${encodeStrictArg(cleanFolder)} ${encodeStrictArg(baseUrl)} ${standaloneFlag}`;
+  return `${buildEmbeddedPythonBootstrap()} --check-sync ${encodeStrictArg(cleanFolder)} ${encodeStrictArg(baseUrl)} ${standaloneFlag}${buildTildeBookmarkArg(cleanFolder)}`;
 }
 
 export function buildAShellScanICloudCommand(folderName: string): string {
   const cleanFolder = sanitizeBookmarkName(folderName) || 'Clipkeep';
   const baseUrl = getGitHubPagesBaseUrl();
   const standaloneFlag = isStandalonePWA() ? '1' : '0';
-  return `${buildJumpPrefix(cleanFolder)}${buildEmbeddedPythonBootstrap()} --scan-sync ${encodeStrictArg(cleanFolder)} ${encodeStrictArg(baseUrl)} ${standaloneFlag}`;
+  return `${buildEmbeddedPythonBootstrap()} --scan-sync ${encodeStrictArg(cleanFolder)} ${encodeStrictArg(baseUrl)} ${standaloneFlag}${buildTildeBookmarkArg(cleanFolder)}`;
 }
 
 /**
@@ -120,8 +121,11 @@ export function buildAShellDeleteTempCopyCommand(
   const encodedName = encodeStrictArg(filename);
   const baseUrl = getGitHubPagesBaseUrl();
   const standaloneFlag = isStandalonePWA() ? '1' : '0';
-  const jumpPrefix = buildJumpPrefix(icloudFolder);
-  return `${jumpPrefix}${buildEmbeddedPythonBootstrap()} --delete ${encodedName} ${encodeStrictArg(baseUrl)} ${standaloneFlag} ${mode}`;
+  const cleanFolder = sanitizeBookmarkName(icloudFolder || '');
+  const folderArgs = cleanFolder
+    ? ` ${encodeStrictArg(cleanFolder)}${buildTildeBookmarkArg(cleanFolder)}`
+    : '';
+  return `${buildEmbeddedPythonBootstrap()} --delete ${encodedName} ${encodeStrictArg(baseUrl)} ${standaloneFlag} ${mode}${folderArgs}`;
 }
 
 export function buildAShellShortcutUrl(command: string, shortcutName = SHORTCUT_NAME): string {

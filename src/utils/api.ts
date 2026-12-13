@@ -7,6 +7,7 @@ export const SHORTCUT_CREATE_URL = 'shortcuts://create-shortcut';
 export interface ICloudSyncManifest {
   v: number;
   folder: string;
+  path?: string;
   ts: number;
   files: string[];
   verified?: boolean;
@@ -132,6 +133,21 @@ export function buildAShellShortcutUrl(command: string, shortcutName = SHORTCUT_
   return `shortcuts://run-shortcut?name=${encodeURIComponent(shortcutName)}&input=text&text=${encodeURIComponent(command)}`;
 }
 
+export function buildICloudFilesAppUrl(
+  folderName: string,
+  folderPath?: string | null,
+): string {
+  if (folderPath && folderPath.startsWith('/')) {
+    const encodedPath = folderPath
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    return `shareddocuments://${encodedPath}`;
+  }
+  const cleanFolder = sanitizeBookmarkName(folderName) || 'Clipkeep';
+  return `shareddocuments:///private/var/mobile/Library/Mobile%20Documents/com~apple~CloudDocs/${encodeURIComponent(cleanFolder)}`;
+}
+
 export function decodeICloudSyncPayload(raw: string): ICloudSyncManifest | null {
   try {
     const trimmed = raw.trim();
@@ -153,6 +169,7 @@ export function decodeICloudSyncPayload(raw: string): ICloudSyncManifest | null 
     return {
       v: typeof parsed.v === 'number' ? parsed.v : 1,
       folder: parsed.folder,
+      path: typeof parsed.path === 'string' && parsed.path.startsWith('/') ? parsed.path : undefined,
       ts: typeof parsed.ts === 'number' ? parsed.ts : Date.now(),
       files: parsed.files.filter((f): f is string => typeof f === 'string'),
       verified: Boolean(parsed.verified),

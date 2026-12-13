@@ -27,6 +27,7 @@ import type {MediaMode, OfflineMediaItem} from './types/media';
 import {
   buildAShellDeleteTempCopyCommand,
   buildAShellShortcutUrl,
+  buildICloudFilesAppUrl,
   decodeICloudSyncPayload,
   isStandalonePWA,
   type ICloudSyncManifest,
@@ -209,6 +210,7 @@ export default function App() {
         const isVerified = forceVerified || Boolean(manifest.verified);
         icloudSync.recordSyncResult({
           folderName: manifest.folder,
+          folderPath: manifest.path,
           verified: isVerified,
           pendingRemoteFiles,
           knownSyncedFilenames: Array.from(nextKnownSynced),
@@ -416,7 +418,9 @@ export default function App() {
       const method = await exportMediaToFiles(item);
       showToast(
         method === 'shared'
-          ? 'Opened iOS Share Sheet — choose Save to Files or iCloud Drive.'
+          ? icloudConfigRef.current.enabled
+            ? `Opened iOS Share Sheet — choose Save to Files → iCloud Drive → ${icloudConfigRef.current.folderName}.`
+            : 'Opened iOS Share Sheet — choose Save to Files or iCloud Drive.'
           : `Downloaded "${item.filename}".`,
       );
     },
@@ -602,6 +606,16 @@ export default function App() {
   ];
 
   const icloudDeleteActive = icloudSync.config.enabled;
+  const openSyncFolderHref = buildICloudFilesAppUrl(
+    icloudSync.config.folderName,
+    icloudSync.config.folderPath,
+  );
+  const playingItemSyncedInICloud = Boolean(
+    playingItem &&
+      icloudSync.config.enabled &&
+      (playingItem.extractor === 'iCloud Sync' ||
+        icloudSync.config.knownSyncedFilenames.includes(playingItem.filename.toLowerCase())),
+  );
   const canExternalDelete =
     Boolean(pendingDeleteItem) &&
     (icloudDeleteActive ||
@@ -609,14 +623,14 @@ export default function App() {
       Boolean(shortcutSetup.setupRecord));
 
   return (
-    <div className="min-h-dvh bg-[#F5F6F8] text-slate-900">
+    <div className="min-h-dvh bg-[#E6EAF0] text-slate-950">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md pt-safe">
+      <header className="sticky top-0 z-30 border-b border-slate-300 bg-white/95 shadow-2xs backdrop-blur-md pt-safe">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-8 px-4 sm:px-6 lg:h-16 lg:px-8">
           <button
             type="button"
             onClick={() => setActiveTab('vault')}
-            className="font-display text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            className="font-display text-lg font-extrabold tracking-tight text-slate-950 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
             Clipkeep
           </button>
@@ -629,8 +643,10 @@ export default function App() {
                   key={item.key}
                   type="button"
                   onClick={() => setActiveTab(item.key)}
-                  className={`relative py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 ${
-                    isActive ? 'text-slate-950' : 'text-slate-600 hover:text-slate-950'
+                  className={`relative py-2 text-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 ${
+                    isActive
+                      ? 'font-bold text-slate-950'
+                      : 'font-medium text-slate-700 hover:text-slate-950'
                   }`}
                 >
                   <span>
@@ -638,7 +654,7 @@ export default function App() {
                     {item.key === 'vault' && vaultItems.length > 0 ? ` (${vaultItems.length})` : ''}
                   </span>
                   {isActive && (
-                    <span className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-blue-700" />
+                    <span className="absolute bottom-0 left-0 right-0 h-[3px] rounded-full bg-blue-700" />
                   )}
                 </button>
               );
@@ -692,7 +708,7 @@ export default function App() {
       {/* Mobile Bottom Tab Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/90 bg-white/95 backdrop-blur-md pb-safe lg:hidden"
+        className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-300 bg-white shadow-[0_-2px_10px_rgba(15,23,42,0.06)] pb-safe lg:hidden"
       >
         <div className="mx-auto grid h-16 max-w-lg grid-cols-2 items-center">
           {navItems.map((item) => {
@@ -704,11 +720,11 @@ export default function App() {
                 type="button"
                 onClick={() => setActiveTab(item.key)}
                 className={`flex min-h-[48px] flex-col items-center justify-center gap-1 transition-colors ${
-                  isActive ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
+                  isActive ? 'text-blue-700 font-bold' : 'text-slate-700 font-medium hover:text-slate-950'
                 }`}
               >
                 <Icon className="h-5 w-5" aria-hidden="true" />
-                <span className="text-[11px] font-medium tracking-tight">
+                <span className="text-xs tracking-tight">
                   {item.mobileLabel}
                   {item.key === 'vault' && vaultItems.length > 0 ? ` (${vaultItems.length})` : ''}
                 </span>
@@ -724,7 +740,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 left-4 right-4 z-50 mx-auto max-w-md rounded-xl bg-slate-900 px-4 py-3 text-sm font-medium text-white shadow-lg lg:bottom-6 lg:left-auto lg:right-6"
+          className="fixed bottom-20 left-4 right-4 z-50 mx-auto max-w-md rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm font-semibold text-white shadow-xl lg:bottom-6 lg:left-auto lg:right-6"
         >
           {toast}
         </div>
@@ -732,6 +748,9 @@ export default function App() {
 
       <MediaPlayerSheet
         item={playingItem}
+        isSyncedInICloud={playingItemSyncedInICloud}
+        icloudFolderName={icloudSync.config.enabled ? icloudSync.config.folderName : undefined}
+        openSyncFolderHref={icloudSync.config.enabled ? openSyncFolderHref : undefined}
         onClose={handleClosePlayer}
         onExportFiles={handleExportFiles}
         onRequestDelete={handleRequestDelete}
@@ -753,12 +772,18 @@ export default function App() {
                   : `Remove "${pendingDeleteItem.title}" from your Vault. Link an iCloud Drive folder in Setup to manage iCloud sync copies from Clipkeep.`
             : ''
         }
-        confirmLabel={canExternalDelete ? 'Delete from Vault Only' : 'Delete from Vault'}
+        confirmLabel={
+          canExternalDelete
+            ? icloudDeleteActive
+              ? 'Delete from This Device Only'
+              : 'Delete from Vault Only'
+            : 'Delete from Vault'
+        }
         primaryLinkAction={
           pendingDeleteItem && canExternalDelete
             ? {
                 label: icloudDeleteActive
-                  ? 'Delete from Vault & iCloud Sync'
+                  ? 'Delete from Vault & iCloud'
                   : 'Delete from Vault & a-Shell Folder',
                 href: buildAShellShortcutUrl(
                   buildAShellDeleteTempCopyCommand(

@@ -4,6 +4,7 @@ const STORAGE_KEY = 'clipkeep_icloud_sync_v1';
 
 export interface ICloudSyncConfig {
   folderName: string;
+  folderPath: string | null;
   enabled: boolean;
   verifiedAt: number | null;
   lastSyncedAt: number | null;
@@ -14,6 +15,7 @@ export interface ICloudSyncConfig {
 
 const DEFAULT_CONFIG: ICloudSyncConfig = {
   folderName: 'Clipkeep',
+  folderPath: null,
   enabled: false,
   verifiedAt: null,
   lastSyncedAt: null,
@@ -32,6 +34,10 @@ function readStoredConfig(): ICloudSyncConfig {
         typeof parsed.folderName === 'string' && parsed.folderName.trim()
           ? parsed.folderName.trim()
           : DEFAULT_CONFIG.folderName,
+      folderPath:
+        typeof parsed.folderPath === 'string' && parsed.folderPath.startsWith('/')
+          ? parsed.folderPath
+          : null,
       enabled: Boolean(parsed.enabled),
       verifiedAt: typeof parsed.verifiedAt === 'number' ? parsed.verifiedAt : null,
       lastSyncedAt: typeof parsed.lastSyncedAt === 'number' ? parsed.lastSyncedAt : null,
@@ -59,11 +65,12 @@ function writeStoredConfig(config: ICloudSyncConfig): void {
 export interface ICloudSyncState {
   config: ICloudSyncConfig;
   setFolderName: (name: string) => void;
-  markVerified: (folderName: string) => void;
+  markVerified: (folderName: string, folderPath?: string | null) => void;
   disableSync: () => void;
   setAwaitingClipboardApply: (waiting: boolean) => void;
   recordSyncResult: (params: {
     folderName?: string;
+    folderPath?: string | null;
     verified?: boolean;
     pendingRemoteFiles: string[];
     knownSyncedFilenames: string[];
@@ -96,11 +103,12 @@ export function useICloudSync(): ICloudSyncState {
   );
 
   const markVerified = useCallback(
-    (folderName: string) => {
+    (folderName: string, folderPath?: string | null) => {
       const clean = folderName.trim() || 'Clipkeep';
       update((prev) => ({
         ...prev,
         folderName: clean,
+        folderPath: folderPath && folderPath.startsWith('/') ? folderPath : prev.folderPath,
         enabled: true,
         verifiedAt: Date.now(),
         awaitingClipboardApply: false,
@@ -112,6 +120,7 @@ export function useICloudSync(): ICloudSyncState {
   const disableSync = useCallback(() => {
     update((prev) => ({
       ...prev,
+      folderPath: null,
       enabled: false,
       verifiedAt: null,
       pendingRemoteFiles: [],
@@ -132,6 +141,7 @@ export function useICloudSync(): ICloudSyncState {
   const recordSyncResult = useCallback(
     (params: {
       folderName?: string;
+      folderPath?: string | null;
       verified?: boolean;
       pendingRemoteFiles: string[];
       knownSyncedFilenames: string[];
@@ -144,6 +154,10 @@ export function useICloudSync(): ICloudSyncState {
           params.folderName && params.folderName.trim()
             ? params.folderName.trim()
             : prev.folderName,
+        folderPath:
+          params.folderPath && params.folderPath.startsWith('/')
+            ? params.folderPath
+            : prev.folderPath,
         enabled: params.verified ? true : prev.enabled,
         verifiedAt: params.verified ? now : prev.verifiedAt ?? now,
         lastSyncedAt: now,

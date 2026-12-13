@@ -213,13 +213,20 @@ def copy_to_clipboard(text: str) -> bool:
         return False
 
 
-def encode_sync_payload(folder: str, files: List[str], verified: bool = False) -> str:
+def encode_sync_payload(
+    folder: str,
+    files: List[str],
+    verified: bool = False,
+    folder_path: str = "",
+) -> str:
     obj = {
         "v": 1,
         "folder": folder,
         "ts": int(time.time() * 1000),
         "files": files,
     }
+    if folder_path:
+        obj["path"] = folder_path
     if verified:
         obj["verified"] = True
     raw = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -240,7 +247,7 @@ def emit_sync_result(
         sys.exit(1)
 
     files = list_media_files(sync_dir)
-    payload = encode_sync_payload(folder, files, verified=verified)
+    payload = encode_sync_payload(folder, files, verified=verified, folder_path=sync_dir)
     copied = copy_to_clipboard(f"CLIPKEEP_SYNC:{payload}")
 
     action = "Verified" if verified else "Scanned"

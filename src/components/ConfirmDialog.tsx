@@ -1,6 +1,12 @@
 import React from 'react';
 import {AlertTriangle} from 'lucide-react';
 
+interface ConfirmDialogLinkAction {
+  label: string;
+  href: string;
+  onClick: () => void;
+}
+
 interface ConfirmDialogProps {
   open: boolean;
   title: string;
@@ -9,6 +15,7 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   destructive?: boolean;
   busy?: boolean;
+  primaryLinkAction?: ConfirmDialogLinkAction;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -21,6 +28,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   cancelLabel = 'Cancel',
   destructive = true,
   busy = false,
+  primaryLinkAction,
   onConfirm,
   onCancel,
 }) => {
@@ -28,7 +36,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+      className="fixed inset-0 z-[60] flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-xs sm:items-center sm:p-4"
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
@@ -60,25 +68,46 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           </div>
         </div>
 
-        <div className="mt-6 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
+        <div className="mt-6 flex flex-col-reverse gap-2.5">
           <button
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="flex min-h-[44px] items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50"
+            className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50"
           >
             {cancelLabel}
           </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onConfirm}
-            className={`flex min-h-[44px] items-center justify-center rounded-xl px-4 py-2 text-sm font-medium text-white transition-colors disabled:opacity-50 ${
-              destructive ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-700 hover:bg-blue-800'
-            }`}
-          >
-            {busy ? 'Working...' : confirmLabel}
-          </button>
+
+          {primaryLinkAction ? (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onConfirm}
+                className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-sm font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50"
+              >
+                {busy ? 'Working...' : confirmLabel}
+              </button>
+              <a
+                href={primaryLinkAction.href}
+                onClick={primaryLinkAction.onClick}
+                className="flex min-h-[48px] w-full items-center justify-center rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-700"
+              >
+                {primaryLinkAction.label}
+              </a>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onConfirm}
+              className={`flex min-h-[48px] w-full items-center justify-center rounded-xl px-4 py-2 text-sm font-semibold text-white transition-colors disabled:opacity-50 ${
+                destructive ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-700 hover:bg-blue-800'
+              }`}
+            >
+              {busy ? 'Working...' : confirmLabel}
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -6,31 +6,52 @@ import {
   ChevronDown,
   Cloud,
   Copy,
+  FolderOpen,
   Play,
   PlusSquare,
+  RefreshCw,
   Share,
   Zap,
 } from 'lucide-react';
+import type {ICloudSyncState} from '../hooks/useICloudSync';
 import type {ShortcutSetupState} from '../hooks/useShortcutSetup';
 import {
   SHORTCUT_CREATE_URL,
   SHORTCUT_NAME,
+  buildAShellPickFolderCommand,
+  buildAShellScanICloudCommand,
   buildAShellShortcutUrl,
   buildAShellVerifyCommand,
+  buildAShellVerifyICloudCommand,
   getGitHubPagesBaseUrl,
+  sanitizeBookmarkName,
 } from '../utils/api';
 import {copyToClipboard} from '../utils/format';
 
 interface IOSSetupViewProps {
   shortcutSetup: ShortcutSetupState;
+  icloudSync: ICloudSyncState;
+  onStartICloudScan: () => void;
+  onApplyClipboardSync: () => Promise<void>;
   onGoToVault: () => void;
 }
 
-export const IOSSetupView: React.FC<IOSSetupViewProps> = ({shortcutSetup, onGoToVault}) => {
+export const IOSSetupView: React.FC<IOSSetupViewProps> = ({
+  shortcutSetup,
+  icloudSync,
+  onStartICloudScan,
+  onApplyClipboardSync,
+  onGoToVault,
+}) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const githubPagesBase = getGitHubPagesBaseUrl();
   const verifyShortcutUrl = buildAShellShortcutUrl(buildAShellVerifyCommand());
+  const pickFolderUrl = buildAShellShortcutUrl(buildAShellPickFolderCommand());
+  const cleanFolderName = sanitizeBookmarkName(icloudSync.config.folderName) || 'Clipkeep';
+  const verifyICloudUrl = buildAShellShortcutUrl(buildAShellVerifyICloudCommand(cleanFolderName));
+  const scanICloudUrl = buildAShellShortcutUrl(buildAShellScanICloudCommand(cleanFolderName));
+
   const {setupRecord, resetSetup} = shortcutSetup;
 
   const copyText = async (id: string, value: string) => {
@@ -232,8 +253,159 @@ export const IOSSetupView: React.FC<IOSSetupViewProps> = ({shortcutSetup, onGoTo
         </div>
       </section>
 
-      {/* Home Screen Install & Share Sheet Shortcut */}
+      {/* iCloud Drive Sync & Home Screen Install */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
+        {/* Interactive iCloud Drive Sync Setup */}
+        <section className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 lg:col-span-6">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
+              <Cloud className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                iCloud Drive Sync (iPhone &amp; iPad)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Save downloads straight to a shared iCloud folder &amp; keep both devices in sync
+              </p>
+            </div>
+          </div>
+
+          {icloudSync.config.enabled ? (
+            <div className="mt-5 space-y-4">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/75 p-4">
+                <div className="flex items-start gap-2.5">
+                  <CheckCircle2
+                    className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-display text-sm font-bold text-emerald-950">
+                      Linked to iCloud Drive → {icloudSync.config.folderName}
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-emerald-900/85">
+                      New downloads save directly into this iCloud folder by default. Deleting a
+                      video removes it from both your Vault and iCloud Drive, and tapping{' '}
+                      <strong>Sync iCloud</strong> removes files deleted on your other device.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-3.5 flex flex-wrap gap-2">
+                  <a
+                    href={scanICloudUrl}
+                    onClick={onStartICloudScan}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-800 px-4 text-xs font-semibold text-white transition-colors hover:bg-emerald-900 whitespace-nowrap"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Sync iCloud Now</span>
+                  </a>
+                  {icloudSync.config.awaitingClipboardApply && (
+                    <button
+                      type="button"
+                      onClick={() => void onApplyClipboardSync()}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-blue-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap"
+                    >
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Apply iCloud Sync</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                <span>Link the same iCloud folder on both your iPhone and iPad.</span>
+                <button
+                  type="button"
+                  onClick={icloudSync.disableSync}
+                  className="font-medium text-slate-600 hover:text-red-700 hover:underline"
+                >
+                  Change or unlink folder
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-5 space-y-4">
+              <ol className="space-y-3.5 text-xs leading-relaxed text-slate-700">
+                <li className="flex items-start gap-2.5">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-[11px] font-semibold text-slate-900">
+                    1
+                  </span>
+                  <div className="space-y-2">
+                    <p className="pt-0.5">
+                      Tap <strong>Link iCloud Folder</strong> below. In the iOS picker, go to{' '}
+                      <strong>iCloud Drive</strong>, select (or create) your shared sync folder
+                      (e.g. <code className="font-mono font-semibold text-slate-900">Clipkeep</code>
+                      ), and tap <strong>Open</strong>.
+                    </p>
+                    <a
+                      href={pickFolderUrl}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-4 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      <FolderOpen className="h-4 w-4" aria-hidden="true" />
+                      <span>Link iCloud Folder</span>
+                    </a>
+                  </div>
+                </li>
+
+                <li className="flex items-start gap-2.5">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-[11px] font-semibold text-slate-900">
+                    2
+                  </span>
+                  <div className="w-full space-y-2.5">
+                    <p className="pt-0.5">
+                      Confirm the exact name of that iCloud folder (avoid spaces if possible), then
+                      tap <strong>Verify &amp; Enable iCloud Sync</strong>:
+                    </p>
+                    <div>
+                      <label htmlFor="icloud-folder-name" className="sr-only">
+                        iCloud Drive folder name
+                      </label>
+                      <input
+                        id="icloud-folder-name"
+                        type="text"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        value={icloudSync.config.folderName}
+                        onChange={(e) => icloudSync.setFolderName(e.target.value)}
+                        placeholder="Clipkeep"
+                        className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/70 px-3.5 font-mono text-sm text-slate-900 focus:border-blue-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-700/15"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <a
+                        href={verifyICloudUrl}
+                        onClick={onStartICloudScan}
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-blue-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap"
+                      >
+                        <Cloud className="h-4 w-4" aria-hidden="true" />
+                        <span>Verify &amp; Enable iCloud Sync</span>
+                      </a>
+                      {icloudSync.config.awaitingClipboardApply && (
+                        <button
+                          type="button"
+                          onClick={() => void onApplyClipboardSync()}
+                          className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-blue-300 bg-blue-50 px-4 text-xs font-semibold text-blue-900 transition-colors hover:bg-blue-100 whitespace-nowrap"
+                        >
+                          <Check className="h-4 w-4" aria-hidden="true" />
+                          <span>Apply Sync Result</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </li>
+              </ol>
+
+              <p className="text-[11px] leading-relaxed text-slate-500">
+                Do these 2 quick taps once on your iPhone and once on your iPad using the same
+                iCloud Drive folder.
+              </p>
+            </div>
+          )}
+        </section>
+
+        {/* Home Screen Install */}
         <section className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 lg:col-span-6">
           <div className="flex items-center gap-4">
             <div className="shrink-0">
@@ -281,46 +453,8 @@ export const IOSSetupView: React.FC<IOSSetupViewProps> = ({shortcutSetup, onGoTo
               <p className="pt-0.5 leading-relaxed">
                 Launch <strong>Clipkeep</strong> from your Home Screen. Tap{' '}
                 <strong>Download to Vault</strong> on any link and your video or audio lands
-                straight in your offline <strong>Vault</strong>, ready for Airplane Mode playback or
-                export to iCloud Drive.
-              </p>
-            </li>
-          </ol>
-        </section>
-
-        <section className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 lg:col-span-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-900">
-              <Cloud className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div>
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                Sync Between iPhone &amp; iPad
-              </h2>
-              <p className="text-xs text-slate-500">
-                Browser Vault storage is local to each device — use iCloud Drive to share files
-              </p>
-            </div>
-          </div>
-
-          <ol className="mt-5 space-y-4 text-sm text-slate-700">
-            <li className="flex items-start gap-3">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 font-mono text-xs font-semibold text-slate-900">
-                1
-              </span>
-              <p className="pt-0.5 leading-relaxed">
-                On any saved item in your Vault, tap <strong>Save to Files / Cloud</strong> and
-                choose <strong>Save to Files → iCloud Drive → Clipkeep</strong>.
-              </p>
-            </li>
-            <li className="flex items-start gap-3">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 font-mono text-xs font-semibold text-slate-900">
-                2
-              </span>
-              <p className="pt-0.5 leading-relaxed">
-                On your iPad (or second iPhone), open Clipkeep and tap{' '}
-                <strong>Add a file from iCloud Drive or Device</strong> to bring it into that
-                device&apos;s Vault with full offline playback and resume memory.
+                straight in your iCloud sync folder and offline <strong>Vault</strong>, ready for
+                Airplane Mode playback.
               </p>
             </li>
           </ol>

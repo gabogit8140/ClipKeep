@@ -1,17 +1,35 @@
 #!/usr/bin/env python3
-from typing import Tuple
+from typing import List, Tuple
 from urllib.parse import quote, unquote, urlparse
+import base64
 import importlib
+import json
 import os
 import re
 import runpy
 import shutil
 import site
+import subprocess
 import sys
 import tempfile
+import time
 import webbrowser
 
 INBOX_DIR = os.path.join(os.path.expanduser("~/Documents"), "Clipkeep_Inbox")
+MEDIA_EXTS = {
+    ".mp4",
+    ".m4v",
+    ".mov",
+    ".webm",
+    ".mkv",
+    ".m4a",
+    ".mp3",
+    ".aac",
+    ".wav",
+    ".ogg",
+    ".opus",
+    ".flac",
+}
 
 
 def ensure_yt_dlp(force_upgrade: bool = False):
@@ -69,20 +87,161 @@ def sanitize_filename(name: str, ext: str) -> str:
     return f"{clean}.{clean_ext}"
 
 
+def decode_arg(raw: str) -> str:
+    return unquote(raw.strip())
+
+
 def decode_url_arg(raw: str) -> str:
     v = raw.strip()
     return unquote(v) if v.lower().startswith(("http%3a", "https%3a")) else v
 
 
-def unique_inbox_path(filename: str) -> Tuple[str, str]:
-    os.makedirs(INBOX_DIR, exist_ok=True)
+def is_external_sync_dir(directory: str) -> bool:
+    if not directory or not os.path.isdir(directory):
+        return False
+    cwd_real = os.path.realpath(directory)
+    home_real = os.path.realpath(os.path.expanduser("~"))
+    if cwd_real == home_real or cwd_real.startswith(home_real + os.sep):
+        return False
+    return True
+
+
+def normalize_cloud_entry(name: str) -> str:
+    if name.startswith(".") and name.endswith(".icloud") and len(name) > 8:
+        return name[1:-7]
+    return name
+
+
+def list_media_files(directory: str) -> List[str]:
+    seen = {}
+    try:
+        entries = os.listdir(directory)
+    except Exception:
+        return []
+    for entry in entries:
+        logical = normalize_cloud_entry(entry)
+        if not logical or logical.startswith("."):
+            continue
+        ext = os.path.splitext(logical)[1].lower()
+        if ext not in MEDIA_EXTS:
+            continue
+        key = logical.lower()
+        if key not in seen:
+            seen[key] = logical
+    return sorted(seen.values(), key=lambda s: s.lower())
+
+
+def unique_target_path(target_dir: str, filename: str) -> Tuple[str, str]:
+    os.makedirs(target_dir, exist_ok=True)
     stem, ext = os.path.splitext(filename)
-    cand, full, n = filename, os.path.join(INBOX_DIR, filename), 2
-    while os.path.exists(full):
+    cand, full, n = filename, os.path.join(target_dir, filename), 2
+    while os.path.exists(full) or os.path.exists(os.path.join(target_dir, f".{cand}.icloud")):
         cand = f"{stem} ({n}){ext}"
-        full = os.path.join(INBOX_DIR, cand)
+        full = os.path.join(target_dir, cand)
         n += 1
     return cand, full
+
+
+def safe_move_file(src: str, dst: str) -> None:
+    try:
+        os.replace(src, dst)
+        return
+    except OSError:
+        pass
+    # Avoid shutil.copy2/copystat PermissionError on iOS iCloud Drive File Provider
+    shutil.copyfile(src, dst)
+    try:
+        os.unlink(src)
+    except OSError:
+        pass
+
+
+def copy_to_clipboard(text: str) -> bool:
+    try:
+        proc = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE, text=True)
+        proc.communicate(text, timeout=5)
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def encode_sync_payload(folder: str, files: List[str], verified: bool = False) -> str:
+    obj = {
+        "v": 1,
+        "folder": folder,
+        "ts": int(time.time() * 1000),
+        "files": files,
+    }
+    if verified:
+        obj["verified"] = True
+    raw = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def emit_sync_result(folder: str, base_url: str, standalone: bool, verified: bool) -> None:
+    cwd = os.getcwd()
+    if not is_external_sync_dir(cwd):
+        print(f'Could not open iCloud folder bookmark "{folder}".', flush=True)
+        print("Tap 'Link iCloud Folder' in Clipkeep Setup, select your iCloud Drive folder, and confirm the exact folder name.", flush=True)
+        sys.exit(1)
+
+    files = list_media_files(cwd)
+    payload = encode_sync_payload(folder, files, verified=verified)
+    copied = copy_to_clipboard(f"CLIPKEEP_SYNC:{payload}")
+
+    action = "Verified" if verified else "Scanned"
+    print(f'{action} iCloud folder "{folder}" — found {len(files)} media file(s).', flush=True)
+
+    if not standalone and base_url:
+        sep = "&" if "?" in base_url else "?"
+        param = "icloudVerified=1" if verified else "icloudSync=1"
+        try:
+            webbrowser.open(f"{base_url}{sep}{param}&folder={quote(folder)}&payload={payload}")
+            return
+        except Exception:
+            pass
+
+    if copied:
+        print("Sync data copied. Switch back to Clipkeep and tap 'Apply iCloud Sync'.", flush=True)
+    else:
+        print("Switch back to Clipkeep to continue.", flush=True)
+
+
+def run_delete(raw_filename: str, base_url: str, standalone: bool, mode: str) -> None:
+    basename = os.path.basename(decode_arg(raw_filename))
+    if not basename or basename in (".", ".."):
+        raise SystemExit("Invalid filename.")
+
+    removed_locations: List[str] = []
+    cwd = os.getcwd()
+    candidates: List[Tuple[str, str]] = []
+    if is_external_sync_dir(cwd):
+        candidates.append((os.path.join(cwd, basename), "iCloud Sync folder"))
+        candidates.append((os.path.join(cwd, f".{basename}.icloud"), "iCloud Sync folder"))
+    candidates.append((os.path.join(INBOX_DIR, basename), "Clipkeep_Inbox"))
+    candidates.append((os.path.join(os.path.expanduser("~/Documents"), basename), "a-Shell Documents"))
+
+    for path, label in candidates:
+        try:
+            if os.path.exists(path) or os.path.islink(path):
+                os.unlink(path)
+                if label not in removed_locations:
+                    removed_locations.append(label)
+        except Exception as exc:
+            print(f"Could not delete {path}: {exc}", flush=True)
+
+    if removed_locations:
+        print(f'Deleted "{basename}" from {", ".join(removed_locations)}.', flush=True)
+    else:
+        print(f'"{basename}" was already removed from disk.', flush=True)
+
+    if not standalone and base_url:
+        sep = "&" if "?" in base_url else "?"
+        query = "deleted=1" if mode == "both" else "cleaned=1"
+        try:
+            webbrowser.open(f"{base_url}{sep}{query}")
+        except Exception:
+            pass
 
 
 def extract_resolution_label(info: dict) -> str:
@@ -149,8 +308,10 @@ def run_download(yt_dlp, raw_url: str, mode: str, quality: str, allow_merge: boo
 
 def main() -> None:
     if len(sys.argv) < 2:
-        raise SystemExit("Usage: clipkeep_grab.py <url> [video|audio] [best|1080|720|480]")
-    if sys.argv[1].strip() == "--verify":
+        raise SystemExit("Usage: clipkeep_grab.py <url> [video|audio] [best|1080|720|480] [--sync]")
+
+    cmd = sys.argv[1].strip()
+    if cmd == "--verify":
         print("Updating & verifying yt-dlp...", flush=True)
         yt_dlp = ensure_yt_dlp(force_upgrade=True)
         ver = getattr(getattr(yt_dlp, "version", None), "__version__", "ready")
@@ -164,14 +325,37 @@ def main() -> None:
                 pass
         return
 
-    raw_url = decode_url_arg(sys.argv[1])
+    if cmd in ("--check-sync", "--scan-sync"):
+        folder = decode_arg(sys.argv[2]) if len(sys.argv) > 2 else "Clipkeep"
+        base = decode_url_arg(sys.argv[3]) if len(sys.argv) > 3 else ""
+        standalone = len(sys.argv) > 4 and sys.argv[4].strip() == "1"
+        emit_sync_result(folder, base, standalone, verified=(cmd == "--check-sync"))
+        return
+
+    if cmd == "--delete":
+        raw_name = sys.argv[2] if len(sys.argv) > 2 else ""
+        base = decode_url_arg(sys.argv[3]) if len(sys.argv) > 3 else ""
+        standalone = len(sys.argv) > 4 and sys.argv[4].strip() == "1"
+        mode = sys.argv[5].strip() if len(sys.argv) > 5 else "both"
+        run_delete(raw_name, base, standalone, mode)
+        return
+
+    raw_url = decode_url_arg(cmd)
     parsed = urlparse(raw_url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise SystemExit("Please provide a valid http:// or https:// URL.")
     mode = "audio" if len(sys.argv) > 2 and sys.argv[2] == "audio" else "video"
     quality = sys.argv[3] if len(sys.argv) > 3 else "best"
+    want_sync = "--sync" in sys.argv[4:]
+
+    cwd = os.getcwd()
+    use_icloud_dir = want_sync and is_external_sync_dir(cwd)
+    target_dir = cwd if use_icloud_dir else INBOX_DIR
 
     print("Clipkeep starting...", flush=True)
+    if want_sync and not use_icloud_dir:
+        print("Note: iCloud folder bookmark not active — falling back to Clipkeep_Inbox.", flush=True)
+
     yt_dlp = ensure_yt_dlp()
     job_dir = tempfile.mkdtemp(prefix="clipkeep_dl_")
     allow_merge = mode == "video"
@@ -191,13 +375,18 @@ def main() -> None:
         ext = os.path.splitext(fp)[1].lstrip(".").lower() or info.get("ext") or ("m4a" if mode == "audio" else "mp4")
         title = str(info.get("title") or os.path.splitext(os.path.basename(fp))[0])[:100]
         res = extract_resolution_label(info) if mode == "video" else ""
-        final_name, final_path = unique_inbox_path(sanitize_filename(title, ext))
-        shutil.move(fp, final_path)
+        final_name, final_path = unique_target_path(target_dir, sanitize_filename(title, ext))
+        safe_move_file(fp, final_path)
     finally:
         shutil.rmtree(job_dir, ignore_errors=True)
 
-    print(f"Done{f' ({res})' if res else ''}! Saved to Clipkeep_Inbox/{final_name}", flush=True)
-    print("Switch back to Clipkeep and tap 'Move into Vault'.", flush=True)
+    if use_icloud_dir:
+        folder_label = os.path.basename(os.path.realpath(target_dir)) or "iCloud"
+        print(f"Done{f' ({res})' if res else ''}! Synced to iCloud Drive/{folder_label}/{final_name}", flush=True)
+        print("Switch back to Clipkeep to add it to your Vault (it will sync to your other devices via iCloud).", flush=True)
+    else:
+        print(f"Done{f' ({res})' if res else ''}! Saved to Clipkeep_Inbox/{final_name}", flush=True)
+        print("Switch back to Clipkeep and tap 'Move into Vault'.", flush=True)
 
 
 if __name__ == "__main__":

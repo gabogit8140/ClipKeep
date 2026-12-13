@@ -4,6 +4,14 @@ import {GRAB_SCRIPT_ZLIB_B64} from './grabScriptPayload';
 export const SHORTCUT_NAME = 'Clipkeep a-Shell';
 export const SHORTCUT_CREATE_URL = 'shortcuts://create-shortcut';
 
+export interface ICloudSyncManifest {
+  v: number;
+  folder: string;
+  ts: number;
+  files: string[];
+  verified?: boolean;
+}
+
 export function isOnGitHubPages(): boolean {
   if (typeof window === 'undefined') return false;
   const {protocol, hostname} = window.location;
@@ -41,9 +49,21 @@ function encodeStrictArg(value: string): string {
   return encodeURIComponent(value).replace(/'/g, '%27');
 }
 
+export function sanitizeBookmarkName(name: string): string {
+  return name.replace(/["'`;$&|\\\r\n]+/g, '').trim();
+}
+
+function buildJumpPrefix(icloudFolder?: string | null): string {
+  const clean = sanitizeBookmarkName(icloudFolder || '');
+  if (!clean) return '';
+  const target = /^[A-Za-z0-9._-]+$/.test(clean) ? clean : `"${clean}"`;
+  // Reset to ~/Documents first so a failed jump never leaves cwd in a stale external folder
+  return `cd ~/Documents; jump ${target}; `;
+}
+
 function buildEmbeddedPythonBootstrap(): string {
   // Runs embedded clipkeep_grab.py directly in memory — ZERO network fetch to github.io,
-  // ZERO IPv6/DNS stalls, ZERO newlines, ZERO semicolons, and ZERO leftover .py files.
+  // ZERO IPv6/DNS stalls, ZERO newlines, ZERO semicolons inside -c, and ZERO leftover .py files.
   return `python3 -c "exec(__import__('zlib').decompress(__import__('base64').urlsafe_b64decode('${GRAB_SCRIPT_ZLIB_B64}')),{'__name__':'__main__'})"`;
 }
 
@@ -51,10 +71,13 @@ export function buildAShellDownloadToVaultCommand(params: {
   url: string;
   mode: MediaMode;
   quality: VideoQuality;
+  icloudFolder?: string | null;
 }): string {
   const encodedTargetUrl = encodeStrictArg(params.url.trim());
   const bootstrap = buildEmbeddedPythonBootstrap();
-  return `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality}`;
+  const jumpPrefix = buildJumpPrefix(params.icloudFolder);
+  const syncFlag = jumpPrefix ? ' --sync' : '';
+  return `${jumpPrefix}${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality}${syncFlag}`;
 }
 
 export function buildAShellVerifyCommand(): string {
@@ -64,18 +87,73 @@ export function buildAShellVerifyCommand(): string {
 }
 
 /**
- * Offline, single-command cleanup that deletes ONLY the specified temporary file
- * inside ~/Documents/Clipkeep_Inbox so only the single copy in Clipkeep Vault remains.
+ * Opens the native iOS folder picker inside a-Shell mini so the user can bookmark
+ * their shared iCloud Drive sync folder once per device.
  */
-export function buildAShellDeleteTempCopyCommand(filename: string): string {
+export function buildAShellPickFolderCommand(): string {
+  return 'pickFolder';
+}
+
+export function buildAShellVerifyICloudCommand(folderName: string): string {
+  const cleanFolder = sanitizeBookmarkName(folderName) || 'Clipkeep';
+  const baseUrl = getGitHubPagesBaseUrl();
+  const standaloneFlag = isStandalonePWA() ? '1' : '0';
+  return `${buildJumpPrefix(cleanFolder)}${buildEmbeddedPythonBootstrap()} --check-sync ${encodeStrictArg(cleanFolder)} ${encodeStrictArg(baseUrl)} ${standaloneFlag}`;
+}
+
+export function buildAShellScanICloudCommand(folderName: string): string {
+  const cleanFolder = sanitizeBookmarkName(folderName) || 'Clipkeep';
+  const baseUrl = getGitHubPagesBaseUrl();
+  const standaloneFlag = isStandalonePWA() ? '1' : '0';
+  return `${buildJumpPrefix(cleanFolder)}${buildEmbeddedPythonBootstrap()} --scan-sync ${encodeStrictArg(cleanFolder)} ${encodeStrictArg(baseUrl)} ${standaloneFlag}`;
+}
+
+/**
+ * Deletes the specified media file (and any .icloud stub) from the linked iCloud Sync folder
+ * as well as ~/Documents/Clipkeep_Inbox and ~/Documents if present.
+ */
+export function buildAShellDeleteTempCopyCommand(
+  filename: string,
+  mode: 'temp' | 'both' = 'temp',
+  icloudFolder?: string | null,
+): string {
   const encodedName = encodeStrictArg(filename);
   const baseUrl = getGitHubPagesBaseUrl();
-  const returnStep = isStandalonePWA()
-    ? ''
-    : `,__import__('webbrowser').open('${baseUrl}?cleaned=1')`;
-  return `python3 -c "(__import__('pathlib').Path.home().joinpath('Documents','Clipkeep_Inbox',__import__('os').path.basename(__import__('urllib.parse').parse.unquote('${encodedName}'))).unlink(missing_ok=True),print('Removed temporary copy from a-Shell. Only Vault copy remains.')${returnStep})"`;
+  const standaloneFlag = isStandalonePWA() ? '1' : '0';
+  const jumpPrefix = buildJumpPrefix(icloudFolder);
+  return `${jumpPrefix}${buildEmbeddedPythonBootstrap()} --delete ${encodedName} ${encodeStrictArg(baseUrl)} ${standaloneFlag} ${mode}`;
 }
 
 export function buildAShellShortcutUrl(command: string, shortcutName = SHORTCUT_NAME): string {
   return `shortcuts://run-shortcut?name=${encodeURIComponent(shortcutName)}&input=text&text=${encodeURIComponent(command)}`;
+}
+
+export function decodeICloudSyncPayload(raw: string): ICloudSyncManifest | null {
+  try {
+    const trimmed = raw.trim();
+    const b64url = trimmed.startsWith('CLIPKEEP_SYNC:')
+      ? trimmed.slice('CLIPKEEP_SYNC:'.length).trim()
+      : trimmed;
+    if (!b64url) return null;
+    const padded = b64url.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64url.length % 4)) % 4);
+    const binary = window.atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const jsonText = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(jsonText) as Partial<ICloudSyncManifest>;
+    if (!parsed || typeof parsed.folder !== 'string' || !Array.isArray(parsed.files)) {
+      return null;
+    }
+    return {
+      v: typeof parsed.v === 'number' ? parsed.v : 1,
+      folder: parsed.folder,
+      ts: typeof parsed.ts === 'number' ? parsed.ts : Date.now(),
+      files: parsed.files.filter((f): f is string => typeof f === 'string'),
+      verified: Boolean(parsed.verified),
+    };
+  } catch {
+    return null;
+  }
 }

@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Film, Music, RotateCcw, Share2, X} from 'lucide-react';
+import {Film, Music, RotateCcw, Share2, Trash2, X} from 'lucide-react';
 import {
   clearPlaybackProgress,
   formatTimestamp,
@@ -13,6 +13,7 @@ interface MediaPlayerSheetProps {
   item: OfflineMediaItem | null;
   onClose: () => void;
   onExportFiles: (item: OfflineMediaItem) => Promise<void>;
+  onRequestDelete?: (item: OfflineMediaItem) => void;
   onProgressUpdated?: () => void;
   onDurationDetected?: (itemId: string, durationSeconds: number) => void;
 }
@@ -23,6 +24,7 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
   item,
   onClose,
   onExportFiles,
+  onRequestDelete,
   onProgressUpdated,
   onDurationDetected,
 }) => {
@@ -309,15 +311,26 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
           </div>
         </div>
 
-        <div className="mt-5">
+        <div className="mt-5 flex items-center gap-2.5">
           <button
             type="button"
             onClick={() => void onExportFiles(item)}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-slate-800 active:scale-[0.99]"
+            className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-slate-800 active:scale-[0.99]"
           >
             <Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Save to iOS Files / iCloud Drive</span>
+            <span>Save to Files / Cloud</span>
           </button>
+          {onRequestDelete && (
+            <button
+              type="button"
+              onClick={() => onRequestDelete(item)}
+              aria-label={`Delete ${item.title}`}
+              className="flex min-h-[48px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-medium text-red-700 transition-colors hover:bg-red-100 active:scale-[0.99]"
+            >
+              <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Delete</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

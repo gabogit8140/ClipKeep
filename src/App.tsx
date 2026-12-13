@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {HardDrive, Zap} from 'lucide-react';
 import {ConfirmDialog} from './components/ConfirmDialog';
 import {IOSSetupView} from './components/IOSSetupView';
@@ -6,6 +6,7 @@ import {MediaPlayerSheet} from './components/MediaPlayerSheet';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {VaultView, type PendingDownload} from './components/VaultView';
+import {useICloudSync} from './hooks/useICloudSync';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
 import {useShortcutSetup} from './hooks/useShortcutSetup';
 import {
@@ -23,11 +24,42 @@ import {
   type PlaybackProgress,
 } from './services/playbackProgress';
 import type {MediaMode, OfflineMediaItem} from './types/media';
+import {
+  buildAShellDeleteTempCopyCommand,
+  buildAShellShortcutUrl,
+  decodeICloudSyncPayload,
+  isStandalonePWA,
+  type ICloudSyncManifest,
+} from './utils/api';
 import {extractFirstUrl, isSafeHttpUrl} from './utils/format';
 
 type TabKey = 'vault' | 'setup';
 
 const PENDING_CLEANUP_KEY = 'clipkeep_pending_temp_cleanup_v1';
+const PENDING_VAULT_DELETES_KEY = 'clipkeep_pending_vault_deletes_v1';
+
+function readPendingVaultDeletes(): string[] {
+  try {
+    const raw = window.localStorage.getItem(PENDING_VAULT_DELETES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingVaultDeletes(ids: string[]): void {
+  try {
+    if (ids.length === 0) {
+      window.localStorage.removeItem(PENDING_VAULT_DELETES_KEY);
+    } else {
+      window.localStorage.setItem(PENDING_VAULT_DELETES_KEY, JSON.stringify(ids));
+    }
+  } catch {
+    // Storage restricted
+  }
+}
 
 function readPendingCleanup(): string | null {
   try {
@@ -52,6 +84,10 @@ function writePendingCleanup(filename: string | null): void {
 export default function App() {
   const isOnline = useOnlineStatus();
   const shortcutSetup = useShortcutSetup();
+  const icloudSync = useICloudSync();
+  const icloudConfigRef = useRef(icloudSync.config);
+  icloudConfigRef.current = icloudSync.config;
+
   const [activeTab, setActiveTab] = useState<TabKey>('vault');
   const [sharedInitialUrl, setSharedInitialUrl] = useState('');
 
@@ -80,11 +116,25 @@ export default function App() {
     setToast(message);
     window.setTimeout(() => {
       setToast((current) => (current === message ? null : current));
-    }, 4500);
+    }, 5000);
+  }, []);
+
+  const flushPendingVaultDeletes = useCallback(async () => {
+    const queuedDeletes = readPendingVaultDeletes();
+    if (queuedDeletes.length > 0) {
+      for (const id of queuedDeletes) {
+        await deleteVaultItem(id);
+        clearPlaybackProgress(id);
+      }
+      writePendingVaultDeletes([]);
+      setPlaybackProgressMap(getAllPlaybackProgress());
+    }
   }, []);
 
   const refreshVault = useCallback(async () => {
     try {
+      await flushPendingVaultDeletes();
+
       const [items, estimate] = await Promise.all([listVaultItems(), getStorageEstimate()]);
       setVaultItems(items);
       setStorageInfo(estimate);
@@ -111,7 +161,117 @@ export default function App() {
     } catch {
       // IndexedDB unavailable in strict private mode
     }
-  }, []);
+  }, [flushPendingVaultDeletes]);
+
+  const reconcileICloudSync = useCallback(
+    async (manifest: ICloudSyncManifest, forceVerified = false) => {
+      try {
+        await flushPendingVaultDeletes();
+        const currentItems = await listVaultItems();
+        const cloudLowerSet = new Set(manifest.files.map((f) => f.toLowerCase()));
+        const knownLowerSet = new Set(
+          icloudConfigRef.current.knownSyncedFilenames.map((f) => f.toLowerCase()),
+        );
+
+        const removedIds = new Set<string>();
+        for (const item of currentItems) {
+          const lowerName = item.filename.toLowerCase();
+          const isSyncedItem =
+            item.extractor === 'iCloud Sync' || knownLowerSet.has(lowerName);
+          if (isSyncedItem && !cloudLowerSet.has(lowerName)) {
+            await deleteVaultItem(item.id);
+            clearPlaybackProgress(item.id);
+            removedIds.add(item.id);
+          }
+        }
+
+        if (removedIds.size > 0) {
+          setPlayingItem((current) => (current && removedIds.has(current.id) ? null : current));
+          setPlaybackProgressMap(getAllPlaybackProgress());
+        }
+
+        const remainingItems = currentItems.filter((item) => !removedIds.has(item.id));
+        const vaultLowerSet = new Set(remainingItems.map((item) => item.filename.toLowerCase()));
+
+        // Track every Vault file that matches a file in the iCloud Sync folder so future deletions propagate
+        const nextKnownSynced = new Set<string>();
+        for (const item of remainingItems) {
+          const lower = item.filename.toLowerCase();
+          if (cloudLowerSet.has(lower)) {
+            nextKnownSynced.add(lower);
+          }
+        }
+
+        const pendingRemoteFiles = manifest.files.filter(
+          (filename) => !vaultLowerSet.has(filename.toLowerCase()),
+        );
+
+        const isVerified = forceVerified || Boolean(manifest.verified);
+        icloudSync.recordSyncResult({
+          folderName: manifest.folder,
+          verified: isVerified,
+          pendingRemoteFiles,
+          knownSyncedFilenames: Array.from(nextKnownSynced),
+          syncedAt: Date.now(),
+        });
+
+        const estimate = await getStorageEstimate();
+        setVaultItems(remainingItems);
+        setStorageInfo(estimate);
+
+        const parts: string[] = [];
+        if (removedIds.size > 0) {
+          parts.push(
+            `removed ${removedIds.size} deleted ${removedIds.size === 1 ? 'file' : 'files'}`,
+          );
+        }
+        if (pendingRemoteFiles.length > 0) {
+          parts.push(
+            `${pendingRemoteFiles.length} new ${pendingRemoteFiles.length === 1 ? 'file' : 'files'} ready to import`,
+          );
+        }
+
+        if (isVerified) {
+          showToast(
+            parts.length > 0
+              ? `iCloud Drive → ${manifest.folder} linked (${parts.join(', ')}).`
+              : `Linked to iCloud Drive → ${manifest.folder}.`,
+          );
+        } else if (parts.length > 0) {
+          showToast(`iCloud synced: ${parts.join(', ')}.`);
+        } else {
+          showToast(`Vault is up to date with iCloud Drive → ${manifest.folder}.`);
+        }
+      } catch {
+        showToast('Could not complete iCloud sync right now.');
+      }
+    },
+    [flushPendingVaultDeletes, icloudSync, showToast],
+  );
+
+  const handleStartICloudScan = useCallback(() => {
+    if (isStandalonePWA()) {
+      icloudSync.setAwaitingClipboardApply(true);
+    }
+  }, [icloudSync]);
+
+  const handleApplyClipboardSync = useCallback(async () => {
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+        showToast('Clipboard reading is unavailable in this browser.');
+        return;
+      }
+      const text = await navigator.clipboard.readText();
+      const manifest = decodeICloudSyncPayload(text);
+      if (!manifest) {
+        showToast('No iCloud sync data found — tap Sync iCloud first.');
+        return;
+      }
+      await reconcileICloudSync(manifest);
+    } catch {
+      showToast('Allow paste when prompted by iOS to apply the iCloud sync.');
+    }
+  }, [reconcileICloudSync, showToast]);
 
   // Handle callback URLs from Apple Shortcut / a-Shell mini and Safari Share Sheet
   useEffect(() => {
@@ -126,10 +286,48 @@ export default function App() {
       return;
     }
 
+    if (params.get('icloudVerified') === '1') {
+      const folderParam = params.get('folder') || icloudConfigRef.current.folderName;
+      const payloadParam = params.get('payload') || '';
+      const manifest = payloadParam ? decodeICloudSyncPayload(payloadParam) : null;
+      if (manifest) {
+        void reconcileICloudSync(manifest, true);
+      } else {
+        icloudSync.markVerified(folderParam);
+        showToast(`Linked to iCloud Drive → ${folderParam}.`);
+      }
+      setActiveTab('setup');
+      window.history.replaceState({}, '', window.location.pathname);
+      return;
+    }
+
+    if (params.get('icloudSync') === '1') {
+      const payloadParam = params.get('payload') || '';
+      const manifest = payloadParam ? decodeICloudSyncPayload(payloadParam) : null;
+      if (manifest) {
+        void reconcileICloudSync(manifest, false);
+      }
+      setActiveTab('vault');
+      window.history.replaceState({}, '', window.location.pathname);
+      return;
+    }
+
     if (params.get('cleaned') === '1') {
       updatePendingTempCleanup(null);
       setActiveTab('vault');
       showToast('Temporary copy removed from a-Shell mini — only your Vault copy remains.');
+      window.history.replaceState({}, '', window.location.pathname);
+      return;
+    }
+
+    if (params.get('deleted') === '1') {
+      updatePendingTempCleanup(null);
+      setActiveTab('vault');
+      showToast(
+        icloudConfigRef.current.enabled
+          ? `Deleted from both your Vault and iCloud Drive → ${icloudConfigRef.current.folderName}.`
+          : 'Deleted from both your Vault and the a-Shell mini folder.',
+      );
       window.history.replaceState({}, '', window.location.pathname);
       return;
     }
@@ -170,6 +368,16 @@ export default function App() {
     void refreshVault();
   }, [refreshVault]);
 
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && readPendingVaultDeletes().length > 0) {
+        void refreshVault();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [refreshVault]);
+
   const handleStartDownloadToVault = (sourceUrl: string, mode: MediaMode) => {
     setPendingDownload({
       waiting: true,
@@ -181,6 +389,10 @@ export default function App() {
 
   const handleClosePlayer = useCallback(() => {
     setPlayingItem(null);
+  }, []);
+
+  const handleRequestDelete = useCallback((item: OfflineMediaItem) => {
+    setPendingDeleteItem(item);
   }, []);
 
   const handleProgressUpdated = useCallback(() => {
@@ -221,8 +433,11 @@ export default function App() {
       if (playingItem?.id === pendingDeleteItem.id) {
         setPlayingItem(null);
       }
+      if (pendingTempCleanup && pendingTempCleanup === pendingDeleteItem.filename) {
+        updatePendingTempCleanup(null);
+      }
       await refreshVault();
-      showToast(`Deleted "${pendingDeleteItem.title}" from your device.`);
+      showToast(`Deleted "${pendingDeleteItem.title}" from your Vault.`);
       setPendingDeleteItem(null);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to delete file.');
@@ -231,15 +446,49 @@ export default function App() {
     }
   };
 
-  const handleImportLocalFiles = async (files: FileList, fromInboxMove: boolean) => {
+  const handleDeleteVaultAndExternal = () => {
+    if (!pendingDeleteItem) return;
+    const itemToDelete = pendingDeleteItem;
+    // Synchronously journal the deletion in case iOS switches to Shortcuts before IndexedDB finishes
+    const queued = readPendingVaultDeletes();
+    if (!queued.includes(itemToDelete.id)) {
+      writePendingVaultDeletes([...queued, itemToDelete.id]);
+    }
+    clearPlaybackProgress(itemToDelete.id);
+    setPlaybackProgressMap(getAllPlaybackProgress());
+    icloudSync.removeKnownSyncedFile(itemToDelete.filename);
+    setVaultItems((prev) => prev.filter((item) => item.id !== itemToDelete.id));
+    if (playingItem?.id === itemToDelete.id) {
+      setPlayingItem(null);
+    }
+    if (pendingTempCleanup && pendingTempCleanup === itemToDelete.filename) {
+      updatePendingTempCleanup(null);
+    }
+    setPendingDeleteItem(null);
+    void deleteVaultItem(itemToDelete.id)
+      .then(() => {
+        const remaining = readPendingVaultDeletes().filter((id) => id !== itemToDelete.id);
+        writePendingVaultDeletes(remaining);
+        return refreshVault();
+      })
+      .catch(() => {
+        // Journaled in localStorage; will flush cleanly on next focus/refresh
+      });
+  };
+
+  const handleImportLocalFiles = async (
+    files: FileList,
+    source: 'inbox' | 'icloud' | 'local',
+  ) => {
     const fileArray = Array.from(files);
     let importedCount = 0;
     let lastInboxFilename: string | null = null;
+    const importedFilenames: string[] = [];
 
     for (let idx = 0; idx < fileArray.length; idx += 1) {
       const file = fileArray[idx];
       const usePendingMeta =
-        fromInboxMove &&
+        (source === 'inbox' || source === 'icloud') &&
         pendingDownload &&
         (fileArray.length === 1 ||
           (pendingDownload.filename &&
@@ -261,11 +510,24 @@ export default function App() {
       const itemMode: MediaMode = isAudio ? 'audio' : 'video';
       const probed = await probeMediaDuration(file, itemMode);
 
+      const extractor =
+        source === 'icloud'
+          ? 'iCloud Sync'
+          : source === 'inbox'
+            ? 'a-Shell mini'
+            : 'Local File';
+      const defaultUploader =
+        source === 'icloud'
+          ? `iCloud · ${icloudSync.config.folderName}`
+          : source === 'inbox'
+            ? 'a-Shell mini'
+            : 'Saved from iPhone';
+
       const offlineItem: OfflineMediaItem = {
         id: `vault-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
         title: (usePendingMeta && pendingDownload.title) || fallbackTitle,
-        uploader: (usePendingMeta && pendingDownload.uploader) || (fromInboxMove ? 'a-Shell mini' : 'Saved from iPhone'),
-        extractor: fromInboxMove ? 'a-Shell mini' : 'Local File',
+        uploader: (usePendingMeta && pendingDownload.uploader) || defaultUploader,
+        extractor,
         sourceUrl: (usePendingMeta && pendingDownload.sourceUrl) || '',
         directStreamUrl: null,
         mode: itemMode,
@@ -282,13 +544,20 @@ export default function App() {
       };
       await saveMediaToVault(offlineItem);
       importedCount += 1;
-      if (fromInboxMove) {
+      importedFilenames.push(file.name);
+      if (source === 'inbox') {
         lastInboxFilename = file.name;
       }
     }
 
     if (importedCount > 0) {
-      if (fromInboxMove) {
+      if (source === 'icloud') {
+        setPendingDownload(null);
+        icloudSync.addKnownSyncedFiles(importedFilenames);
+        if (!shortcutSetup.setupRecord) {
+          shortcutSetup.markVerified();
+        }
+      } else if (source === 'inbox') {
         setPendingDownload(null);
         if (lastInboxFilename) {
           updatePendingTempCleanup(lastInboxFilename);
@@ -296,13 +565,29 @@ export default function App() {
         if (!shortcutSetup.setupRecord) {
           shortcutSetup.markVerified();
         }
+      } else if (icloudSync.config.enabled) {
+        // If any imported file matched a pending remote iCloud file, track it automatically
+        const pendingLower = new Set(
+          icloudSync.config.pendingRemoteFiles.map((f) => f.toLowerCase()),
+        );
+        const matched = importedFilenames.filter((f) => pendingLower.has(f.toLowerCase()));
+        if (matched.length > 0) {
+          icloudSync.addKnownSyncedFiles(matched);
+        }
       }
+
       await refreshVault();
-      showToast(
-        fromInboxMove
-          ? `Moved ${importedCount === 1 ? 'file' : `${importedCount} files`} into your Vault. Tap Delete Temp Copy to remove the a-Shell copy.`
-          : `Added ${importedCount} ${importedCount === 1 ? 'file' : 'files'} to your Vault.`,
-      );
+      if (source === 'icloud') {
+        showToast(
+          `Added ${importedCount} ${importedCount === 1 ? 'file' : 'files'} to your Vault (synced with iCloud Drive → ${icloudSync.config.folderName}).`,
+        );
+      } else if (source === 'inbox') {
+        showToast(
+          `Moved ${importedCount === 1 ? 'file' : `${importedCount} files`} into your Vault. Tap Delete Temp Copy to remove the a-Shell copy.`,
+        );
+      } else {
+        showToast(`Added ${importedCount} ${importedCount === 1 ? 'file' : 'files'} to your Vault.`);
+      }
     }
   };
 
@@ -313,8 +598,15 @@ export default function App() {
     icon: React.ComponentType<{className?: string}>;
   }[] = [
     {key: 'vault', label: 'Vault', mobileLabel: 'Vault', icon: HardDrive},
-    {key: 'setup', label: 'Shortcut Setup', mobileLabel: 'Setup', icon: Zap},
+    {key: 'setup', label: 'Shortcut & Sync', mobileLabel: 'Setup', icon: Zap},
   ];
+
+  const icloudDeleteActive = icloudSync.config.enabled;
+  const canExternalDelete =
+    Boolean(pendingDeleteItem) &&
+    (icloudDeleteActive ||
+      pendingDeleteItem?.extractor === 'a-Shell mini' ||
+      Boolean(shortcutSetup.setupRecord));
 
   return (
     <div className="min-h-dvh bg-[#F5F6F8] text-slate-900">
@@ -365,6 +657,7 @@ export default function App() {
           <VaultView
             isOnline={isOnline}
             shortcutSetup={shortcutSetup}
+            icloudSync={icloudSync}
             initialUrl={sharedInitialUrl}
             items={vaultItems}
             playbackProgressMap={playbackProgressMap}
@@ -375,9 +668,11 @@ export default function App() {
             onDismissPendingDownload={() => setPendingDownload(null)}
             onStartTempCleanup={() => updatePendingTempCleanup(null)}
             onDismissTempCleanup={() => updatePendingTempCleanup(null)}
+            onStartICloudScan={handleStartICloudScan}
+            onApplyClipboardSync={handleApplyClipboardSync}
             onPlay={(item) => setPlayingItem(item)}
             onExportFiles={handleExportFiles}
-            onRequestDelete={(item) => setPendingDeleteItem(item)}
+            onRequestDelete={handleRequestDelete}
             onImportLocalFiles={handleImportLocalFiles}
             onGoToSetup={() => setActiveTab('setup')}
           />
@@ -386,6 +681,9 @@ export default function App() {
         {activeTab === 'setup' && (
           <IOSSetupView
             shortcutSetup={shortcutSetup}
+            icloudSync={icloudSync}
+            onStartICloudScan={handleStartICloudScan}
+            onApplyClipboardSync={handleApplyClipboardSync}
             onGoToVault={() => setActiveTab('vault')}
           />
         )}
@@ -436,19 +734,43 @@ export default function App() {
         item={playingItem}
         onClose={handleClosePlayer}
         onExportFiles={handleExportFiles}
+        onRequestDelete={handleRequestDelete}
         onProgressUpdated={handleProgressUpdated}
         onDurationDetected={handleDurationDetected}
       />
 
       <ConfirmDialog
         open={Boolean(pendingDeleteItem)}
-        title="Delete file from Vault?"
+        title="Delete file?"
         description={
           pendingDeleteItem
-            ? `Permanently delete "${pendingDeleteItem.title}" from your device?`
+            ? icloudDeleteActive
+              ? `Remove "${pendingDeleteItem.title}" from your Vault and erase it from iCloud Drive → ${icloudSync.config.folderName} so it is removed on your other device too.`
+              : pendingDeleteItem.extractor === 'a-Shell mini'
+                ? `Remove "${pendingDeleteItem.title}" from your Vault and erase its copy in the a-Shell mini folder.`
+                : shortcutSetup.setupRecord
+                  ? `Remove "${pendingDeleteItem.title}" from your Vault. Link an iCloud Drive folder in Setup to also erase iCloud sync copies in one tap.`
+                  : `Remove "${pendingDeleteItem.title}" from your Vault. Link an iCloud Drive folder in Setup to manage iCloud sync copies from Clipkeep.`
             : ''
         }
-        confirmLabel="Delete File"
+        confirmLabel={canExternalDelete ? 'Delete from Vault Only' : 'Delete from Vault'}
+        primaryLinkAction={
+          pendingDeleteItem && canExternalDelete
+            ? {
+                label: icloudDeleteActive
+                  ? 'Delete from Vault & iCloud Sync'
+                  : 'Delete from Vault & a-Shell Folder',
+                href: buildAShellShortcutUrl(
+                  buildAShellDeleteTempCopyCommand(
+                    pendingDeleteItem.filename,
+                    'both',
+                    icloudDeleteActive ? icloudSync.config.folderName : null,
+                  ),
+                ),
+                onClick: handleDeleteVaultAndExternal,
+              }
+            : undefined
+        }
         busy={confirmBusy}
         onConfirm={() => void handleConfirmDelete()}
         onCancel={() => {

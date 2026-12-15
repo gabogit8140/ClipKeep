@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+import urllib.request
 import webbrowser
 
 INBOX_DIR = os.path.join(os.path.expanduser("~/Documents"), "Clipkeep_Inbox")
@@ -93,6 +94,87 @@ def is_youtube_url(raw_url: str) -> bool:
         or host == "youtube-nocookie.com"
         or host.endswith(".youtube-nocookie.com")
     )
+
+
+def resolve_youtube_post_url(raw_url: str) -> str:
+    if not is_youtube_url(raw_url):
+        return raw_url
+    parsed = urlparse(raw_url)
+    path_lower = (parsed.path or "").lower()
+    if not (path_lower.startswith("/post/") or ("/community" in path_lower and "lb=" in (parsed.query or "").lower())):
+        return raw_url
+
+    print("YouTube Community Post detected — checking for an attached video...", flush=True)
+    req = urllib.request.Request(
+        raw_url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
+            "Cookie": "SOCS=CAI",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+    except Exception as exc:
+        raise SystemExit(
+            f"Could not inspect this YouTube Community Post ({exc}). "
+            "Open the video itself in YouTube and copy its watch or Shorts link instead."
+        )
+
+    # First check inside backstageAttachment (attached video or Short inside the post)
+    attach_idx = html.find('"backstageAttachment"')
+    if attach_idx != -1:
+        snippet = html[attach_idx : attach_idx + 12000]
+        for pat in (
+            r'"videoRenderer"\s*:\s*\{[^}]{0,400}?"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"',
+            r'"reelWatchEndpoint"\s*:\s*\{[^}]{0,200}?"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"',
+            r'"watchEndpoint"\s*:\s*\{[^}]{0,200}?"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"',
+        ):
+            m = re.search(pat, snippet)
+            if m:
+                resolved = f"https://www.youtube.com/watch?v={m.group(1)}"
+                print(f"Found attached video -> {resolved}", flush=True)
+                return resolved
+
+    # Fallback: check for a YouTube video link mentioned inside the post text itself
+    post_idx = html.find('"backstagePostRenderer"')
+    if post_idx != -1:
+        snippet = html[post_idx : post_idx + 20000]
+        for pat in (
+            r'"watchEndpoint"\s*:\s*\{[^}]{0,200}?"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"',
+            r'"reelWatchEndpoint"\s*:\s*\{[^}]{0,200}?"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"',
+        ):
+            m = re.search(pat, snippet)
+            if m:
+                resolved = f"https://www.youtube.com/watch?v={m.group(1)}"
+                print(f"Found linked video in post -> {resolved}", flush=True)
+                return resolved
+
+    raise SystemExit(
+        "This YouTube Community Post does not have a video attached (it looks like text, an image, or a poll). "
+        "Open the actual video in YouTube and copy its Share link."
+    )
+
+
+def is_fatal_extract_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    fatal_markers = (
+        "does not have a ",
+        "unsupported url",
+        "video unavailable",
+        "private video",
+        "this video is private",
+        "sign in to confirm",
+        "removed by the uploader",
+        "http error 404",
+        "this live event will begin",
+        "premieres in",
+    )
+    return any(marker in msg for marker in fatal_markers)
 
 
 def build_format_opts(mode: str, quality: str, allow_merge: bool) -> dict:
@@ -544,12 +626,16 @@ def run_best_download(
             try:
                 return run_ydl_once(yt_dlp, raw_url, opts, sub_dir, prefer_mp4=True)
             except Exception as exc:
+                if is_fatal_extract_error(exc):
+                    raise
                 print(f"Direct merge failed ({exc}); merging HD video + audio via a-Shell ffmpeg...", flush=True)
                 shutil.rmtree(sub_dir, ignore_errors=True)
                 os.makedirs(sub_dir, exist_ok=True)
                 try:
                     return run_manual_ffmpeg_merge(yt_dlp, raw_url, quality, sub_dir, ffmpeg_path, use_yt_clients)
                 except Exception as merge_exc:
+                    if is_fatal_extract_error(merge_exc):
+                        raise
                     print(f"HD merge unavailable ({merge_exc}); retrying single-file stream...", flush=True)
                     shutil.rmtree(sub_dir, ignore_errors=True)
                     os.makedirs(sub_dir, exist_ok=True)
@@ -562,8 +648,8 @@ def run_best_download(
     first_result = None
     try:
         first_result = attempt("pass1", use_yt_clients=True)
-    except Exception:
-        if not is_youtube_url(raw_url):
+    except Exception as exc:
+        if not is_youtube_url(raw_url) or is_fatal_extract_error(exc):
             raise
 
     # If YouTube returned <= 480p when user wanted HD (best/1080/720), try default yt-dlp clients and keep the sharper file
@@ -660,6 +746,8 @@ def main() -> None:
     print("Clipkeep starting...", flush=True)
     if want_sync and not use_icloud_dir:
         print("Note: iCloud folder bookmark not active — falling back to Clipkeep_Inbox.", flush=True)
+
+    raw_url = resolve_youtube_post_url(raw_url)
 
     yt_dlp = ensure_yt_dlp()
     job_dir = tempfile.mkdtemp(prefix="clipkeep_dl_")

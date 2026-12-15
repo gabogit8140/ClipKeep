@@ -461,6 +461,19 @@ export const IOSSetupView: React.FC<IOSSetupViewProps> = ({
               </p>
             </li>
           </ol>
+
+          <div className="mt-5 rounded-xl border border-blue-200 bg-blue-50 p-3.5 text-xs leading-relaxed text-blue-950">
+            <p className="font-bold text-blue-950">
+              Auto-return after a-Shell mini finishes
+            </p>
+            <p className="mt-1">
+              When you use Clipkeep in <strong>Safari</strong> (for example as a pinned tab),
+              <strong> a-Shell mini</strong> automatically jumps straight back to Clipkeep after
+              every download, sync, or delete. When launched from a <strong>Home Screen icon</strong>
+              , iOS routes web links to Safari instead of the Home Screen app, so you switch back to
+              Clipkeep manually.
+            </p>
+          </div>
         </section>
       </div>
     </div>

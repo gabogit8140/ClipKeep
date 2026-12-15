@@ -18,7 +18,11 @@ interface MediaPlayerSheetProps {
   onExportFiles: (item: OfflineMediaItem) => Promise<void>;
   onRequestDelete?: (item: OfflineMediaItem) => void;
   onProgressUpdated?: () => void;
-  onDurationDetected?: (itemId: string, durationSeconds: number) => void;
+  onDurationDetected?: (
+    itemId: string,
+    durationSeconds?: number | null,
+    videoHeight?: number | null,
+  ) => void;
 }
 
 const SPEED_OPTIONS = [1, 1.25, 1.5, 2];
@@ -128,8 +132,16 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
     if (!item || !el || hasRestoredRef.current) return;
     hasRestoredRef.current = true;
 
-    if (Number.isFinite(el.duration) && el.duration > 0 && (!item.duration || item.duration <= 0)) {
-      onDurationDetectedRef.current?.(item.id, el.duration);
+    const detectedDuration =
+      Number.isFinite(el.duration) && el.duration > 0 && (!item.duration || item.duration <= 0)
+        ? el.duration
+        : null;
+    const detectedHeight =
+      el instanceof HTMLVideoElement && el.videoHeight > 0 && !item.videoHeight
+        ? el.videoHeight
+        : null;
+    if (detectedDuration !== null || detectedHeight !== null) {
+      onDurationDetectedRef.current?.(item.id, detectedDuration, detectedHeight);
     }
 
     const saved = getPlaybackProgress(item.id);
@@ -205,7 +217,12 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
               {item.title}
             </h2>
             <p className="mt-1 text-xs font-medium text-slate-700 font-mono tabular-nums">
-              {item.uploader} · {item.ext.toUpperCase()} · {formatBytes(item.size)}
+              {item.uploader} · {item.ext.toUpperCase()}
+              {item.mode === 'video' && item.videoHeight && item.videoHeight > 0
+                ? ` · ${item.videoHeight}p`
+                : ''}
+              {' · '}
+              {formatBytes(item.size)}
               {item.duration && item.duration > 0
                 ? ` · ${formatTimestamp(item.duration)}`
                 : item.durationString && item.durationString.toLowerCase() !== 'offline'

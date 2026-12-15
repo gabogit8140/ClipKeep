@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 import base64
 import importlib
@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import webbrowser
 
 INBOX_DIR = os.path.join(os.path.expanduser("~/Documents"), "Clipkeep_Inbox")
@@ -30,6 +31,14 @@ MEDIA_EXTS = {
     ".opus",
     ".flac",
 }
+
+
+def normalize_name(name: str) -> str:
+    return unicodedata.normalize("NFC", name or "").strip()
+
+
+def normalize_name_key(name: str) -> str:
+    return normalize_name(name).lower()
 
 
 def ensure_yt_dlp(force_upgrade: bool = False):
@@ -61,16 +70,45 @@ def ensure_yt_dlp(force_upgrade: bool = False):
     return yt_dlp
 
 
+def has_ffmpeg_command() -> Tuple[Optional[str], bool]:
+    found = shutil.which("ffmpeg")
+    if found:
+        return found, True
+    try:
+        rc = os.system("ffmpeg -version >/dev/null 2>&1")
+        if rc == 0:
+            return None, True
+    except Exception:
+        pass
+    return None, False
+
+
+def is_youtube_url(raw_url: str) -> bool:
+    host = (urlparse(raw_url).hostname or "").lower()
+    return (
+        host == "youtu.be"
+        or host.endswith(".youtu.be")
+        or host == "youtube.com"
+        or host.endswith(".youtube.com")
+        or host == "youtube-nocookie.com"
+        or host.endswith(".youtube-nocookie.com")
+    )
+
+
 def build_format_opts(mode: str, quality: str, allow_merge: bool) -> dict:
     if mode == "audio":
         return {"format": "ba[ext=m4a]/ba/b"}
+
     h = f"[height<={quality}]" if quality in ("1080", "720", "480") else ""
-    sort_pref = ["vcodec:h264", "acodec:m4a", "ext:mp4:m4a"]
-    if quality in ("1080", "720", "480"):
-        sort_pref = [f"res:{quality}"] + sort_pref
+    # Always prioritize resolution & fps FIRST, then iPadOS-friendly codecs (H.264/HEVC/AAC/MP4)
+    res_pref = f"res:{quality}" if quality in ("1080", "720", "480") else "res"
+    sort_pref = [res_pref, "fps", "vcodec:h264", "acodec:m4a", "ext:mp4:m4a"]
+
     if allow_merge:
         return {
-            "format": f"bv*{h}+ba/b{h}/bv*+ba/b",
+            # Prefer non-AV1 high-res video (avoids blank playback on older iPads) + M4A audio,
+            # falling back to any best video + best audio, then single-file streams.
+            "format": f"bv*{h}[vcodec!^=av01]+ba[ext=m4a]/bv*{h}[vcodec!^=av01]+ba/bv*{h}+ba/b{h}/bv*+ba/b",
             "format_sort": sort_pref,
             "merge_output_format": "mp4",
         }
@@ -81,14 +119,15 @@ def build_format_opts(mode: str, quality: str, allow_merge: bool) -> dict:
 
 
 def sanitize_filename(name: str, ext: str) -> str:
-    clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", name or "clipkeep-media")
+    clean = normalize_name(name or "clipkeep-media")
+    clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", clean)
     clean = re.sub(r"\s+", " ", clean).strip()[:75] or "clipkeep-media"
     clean_ext = re.sub(r"[^a-zA-Z0-9]", "", ext or "mp4").lower() or "mp4"
     return f"{clean}.{clean_ext}"
 
 
 def decode_arg(raw: str) -> str:
-    return unquote(raw.strip())
+    return normalize_name(unquote(raw.strip()))
 
 
 def decode_url_arg(raw: str) -> str:
@@ -107,7 +146,7 @@ def is_external_sync_dir(directory: str) -> bool:
 
 
 def resolve_sync_dir(folder: str, tilde_arg: str = "") -> Optional[str]:
-    clean_folder = (folder or "").strip()
+    clean_folder = normalize_name(folder)
 
     # Layer 1: a-Shell expanded ~Bookmark into the real iCloud Drive path on the command line
     if tilde_arg and not tilde_arg.startswith("~") and is_external_sync_dir(tilde_arg):
@@ -116,7 +155,7 @@ def resolve_sync_dir(folder: str, tilde_arg: str = "") -> Optional[str]:
     # Layer 2: Already inside the matching external iCloud Drive folder
     cwd = os.getcwd()
     if is_external_sync_dir(cwd) and clean_folder:
-        if os.path.basename(os.path.realpath(cwd)).lower() == clean_folder.lower():
+        if normalize_name_key(os.path.basename(os.path.realpath(cwd))) == normalize_name_key(clean_folder):
             return os.path.realpath(cwd)
 
     # Layer 3: In-process jump via a-Shell's ios_system (activates security-scoped bookmark)
@@ -140,17 +179,15 @@ def resolve_sync_dir(folder: str, tilde_arg: str = "") -> Optional[str]:
 
 
 def normalize_cloud_entry(name: str) -> str:
-    if name.startswith(".") and name.endswith(".icloud") and len(name) > 8:
-        return name[1:-7]
-    return name
+    nfc = normalize_name(name)
+    if nfc.startswith(".") and nfc.endswith(".icloud") and len(nfc) > 8:
+        return normalize_name(nfc[1:-7])
+    return nfc
 
 
 def list_media_files(directory: str) -> List[str]:
-    seen = {}
-    try:
-        entries = os.listdir(directory)
-    except Exception:
-        return []
+    seen: Dict[str, str] = {}
+    entries = os.listdir(directory)
     for entry in entries:
         logical = normalize_cloud_entry(entry)
         if not logical or logical.startswith("."):
@@ -158,7 +195,7 @@ def list_media_files(directory: str) -> List[str]:
         ext = os.path.splitext(logical)[1].lower()
         if ext not in MEDIA_EXTS:
             continue
-        key = logical.lower()
+        key = normalize_name_key(logical)
         if key not in seen:
             seen[key] = logical
     return sorted(seen.values(), key=lambda s: s.lower())
@@ -167,8 +204,18 @@ def list_media_files(directory: str) -> List[str]:
 def unique_target_path(target_dir: str, filename: str) -> Tuple[str, str]:
     os.makedirs(target_dir, exist_ok=True)
     stem, ext = os.path.splitext(filename)
+    existing_keys = set()
+    try:
+        for entry in os.listdir(target_dir):
+            existing_keys.add(normalize_name_key(normalize_cloud_entry(entry)))
+    except Exception:
+        pass
     cand, full, n = filename, os.path.join(target_dir, filename), 2
-    while os.path.exists(full) or os.path.exists(os.path.join(target_dir, f".{cand}.icloud")):
+    while (
+        normalize_name_key(cand) in existing_keys
+        or os.path.exists(full)
+        or os.path.exists(os.path.join(target_dir, f".{cand}.icloud"))
+    ):
         cand = f"{stem} ({n}){ext}"
         full = os.path.join(target_dir, cand)
         n += 1
@@ -213,6 +260,21 @@ def copy_to_clipboard(text: str) -> bool:
         return False
 
 
+def open_return_url(url: str) -> bool:
+    if not url:
+        return False
+    safe_url = url.replace('"', "%22").replace("'", "%27")
+    try:
+        if os.system(f'openurl "{safe_url}"') == 0:
+            return True
+    except Exception:
+        pass
+    try:
+        return bool(webbrowser.open(url))
+    except Exception:
+        return False
+
+
 def encode_sync_payload(
     folder: str,
     files: List[str],
@@ -221,9 +283,9 @@ def encode_sync_payload(
 ) -> str:
     obj = {
         "v": 1,
-        "folder": folder,
+        "folder": normalize_name(folder),
         "ts": int(time.time() * 1000),
-        "files": files,
+        "files": [normalize_name(f) for f in files],
     }
     if folder_path:
         obj["path"] = folder_path
@@ -246,7 +308,12 @@ def emit_sync_result(
         print("Tap 'Link iCloud Folder' in Clipkeep Setup, select your iCloud Drive folder, and confirm the exact folder name.", flush=True)
         sys.exit(1)
 
-    files = list_media_files(sync_dir)
+    try:
+        files = list_media_files(sync_dir)
+    except Exception as exc:
+        print(f'Could not read iCloud folder "{folder}": {exc}', flush=True)
+        sys.exit(1)
+
     payload = encode_sync_payload(folder, files, verified=verified, folder_path=sync_dir)
     copied = copy_to_clipboard(f"CLIPKEEP_SYNC:{payload}")
 
@@ -256,16 +323,34 @@ def emit_sync_result(
     if not standalone and base_url:
         sep = "&" if "?" in base_url else "?"
         param = "icloudVerified=1" if verified else "icloudSync=1"
-        try:
-            webbrowser.open(f"{base_url}{sep}{param}&folder={quote(folder)}&payload={payload}")
+        if open_return_url(f"{base_url}{sep}{param}&folder={quote(folder)}&payload={payload}"):
             return
-        except Exception:
-            pass
 
     if copied:
-        print("Sync data copied. Switch back to Clipkeep and tap 'Apply iCloud Sync'.", flush=True)
+        print("Sync data copied. Switch back to Clipkeep and tap 'Apply Sync Result'.", flush=True)
     else:
         print("Switch back to Clipkeep to continue.", flush=True)
+
+
+def remove_matching_in_dir(directory: str, target_key: str) -> bool:
+    removed = False
+    if not directory or not os.path.isdir(directory):
+        return False
+    try:
+        entries = os.listdir(directory)
+    except Exception:
+        return False
+    for entry in entries:
+        logical = normalize_cloud_entry(entry)
+        if normalize_name_key(logical) == target_key:
+            full = os.path.join(directory, entry)
+            try:
+                if os.path.exists(full) or os.path.islink(full):
+                    os.unlink(full)
+                    removed = True
+            except Exception as exc:
+                print(f"Could not delete {full}: {exc}", flush=True)
+    return removed
 
 
 def run_delete(
@@ -280,25 +365,22 @@ def run_delete(
     if not basename or basename in (".", ".."):
         raise SystemExit("Invalid filename.")
 
+    target_key = normalize_name_key(basename)
     removed_locations: List[str] = []
     sync_dir = resolve_sync_dir(folder, tilde_arg) if folder else (
         os.path.realpath(os.getcwd()) if is_external_sync_dir(os.getcwd()) else None
     )
-    candidates: List[Tuple[str, str]] = []
-    if sync_dir:
-        candidates.append((os.path.join(sync_dir, basename), "iCloud Sync folder"))
-        candidates.append((os.path.join(sync_dir, f".{basename}.icloud"), "iCloud Sync folder"))
-    candidates.append((os.path.join(INBOX_DIR, basename), "Clipkeep_Inbox"))
-    candidates.append((os.path.join(os.path.expanduser("~/Documents"), basename), "a-Shell Documents"))
 
-    for path, label in candidates:
-        try:
-            if os.path.exists(path) or os.path.islink(path):
-                os.unlink(path)
-                if label not in removed_locations:
-                    removed_locations.append(label)
-        except Exception as exc:
-            print(f"Could not delete {path}: {exc}", flush=True)
+    search_dirs: List[Tuple[str, str]] = []
+    if sync_dir:
+        search_dirs.append((sync_dir, "iCloud Sync folder"))
+    search_dirs.append((INBOX_DIR, "Clipkeep_Inbox"))
+    search_dirs.append((os.path.expanduser("~/Documents"), "a-Shell Documents"))
+
+    for directory, label in search_dirs:
+        if remove_matching_in_dir(directory, target_key):
+            if label not in removed_locations:
+                removed_locations.append(label)
 
     if removed_locations:
         print(f'Deleted "{basename}" from {", ".join(removed_locations)}.', flush=True)
@@ -308,34 +390,50 @@ def run_delete(
     if not standalone and base_url:
         sep = "&" if "?" in base_url else "?"
         query = "deleted=1" if mode == "both" else "cleaned=1"
-        try:
-            webbrowser.open(f"{base_url}{sep}{query}")
-        except Exception:
-            pass
+        open_return_url(f"{base_url}{sep}{query}")
 
 
-def extract_resolution_label(info: dict) -> str:
-    h = info.get("height")
-    if not h:
-        req = info.get("requested_downloads") or []
-        if req and isinstance(req[0], dict):
-            h = req[0].get("height")
-    return f"{h}p" if isinstance(h, int) and h > 0 else ""
+def extract_video_height(info: dict) -> int:
+    candidates = [info.get("height")]
+    req = info.get("requested_downloads") or []
+    for item in req:
+        if isinstance(item, dict):
+            candidates.append(item.get("height"))
+            for fmt in item.get("requested_formats") or []:
+                if isinstance(fmt, dict):
+                    candidates.append(fmt.get("height"))
+    for fmt in info.get("requested_formats") or []:
+        if isinstance(fmt, dict):
+            candidates.append(fmt.get("height"))
+    heights = [h for h in candidates if isinstance(h, int) and h > 0]
+    return max(heights) if heights else 0
 
 
-def run_download(yt_dlp, raw_url: str, mode: str, quality: str, allow_merge: bool, job_dir: str):
-    opts = {
-        "quiet": False,
-        "no_warnings": True,
-        "noplaylist": True,
-        "socket_timeout": 30,
-        # Disable external JS/WebView runtimes so a-Shell mini never pops open a YouTube error window
-        "js_runtimes": {},
-        "outtmpl": os.path.join(job_dir, "%(title).80s [%(id)s].%(ext)s"),
-        "restrictfilenames": False,
-    }
-    opts.update(build_format_opts(mode, quality, allow_merge))
+def locate_downloaded_file(ydl, info: dict, job_dir: str, prefer_mp4: bool) -> str:
+    fp = None
+    req = info.get("requested_downloads") or []
+    if req and isinstance(req[0], dict):
+        fp = req[0].get("filepath") or req[0].get("_filename")
+    if not fp:
+        fp = ydl.prepare_filename(info)
+    if (not fp or not os.path.isfile(fp)) and prefer_mp4:
+        alt = os.path.splitext(fp or "")[0] + ".mp4"
+        if os.path.isfile(alt):
+            fp = alt
+    if not fp or not os.path.isfile(fp):
+        files = [
+            os.path.join(job_dir, f)
+            for f in os.listdir(job_dir)
+            if not f.endswith(".part") and os.path.isfile(os.path.join(job_dir, f))
+        ]
+        if files:
+            fp = max(files, key=os.path.getsize)
+    if not fp or not os.path.isfile(fp):
+        raise RuntimeError("Downloaded file could not be located.")
+    return fp
 
+
+def run_ydl_once(yt_dlp, raw_url: str, opts: dict, job_dir: str, prefer_mp4: bool):
     # Block any accidental webbrowser.open calls during extraction so focus stays on a-Shell mini
     orig_open = webbrowser.open
     orig_open_new = webbrowser.open_new
@@ -349,26 +447,7 @@ def run_download(yt_dlp, raw_url: str, mode: str, quality: str, allow_merge: boo
             info = ydl.extract_info(raw_url, download=True)
             if not info:
                 raise RuntimeError("yt-dlp could not extract media from this URL.")
-            fp = None
-            req = info.get("requested_downloads") or []
-            if req and isinstance(req[0], dict):
-                fp = req[0].get("filepath") or req[0].get("_filename")
-            if not fp:
-                fp = ydl.prepare_filename(info)
-            if (not fp or not os.path.isfile(fp)) and mode == "video" and allow_merge:
-                alt = os.path.splitext(fp or "")[0] + ".mp4"
-                if os.path.isfile(alt):
-                    fp = alt
-            if not fp or not os.path.isfile(fp):
-                files = [
-                    os.path.join(job_dir, f)
-                    for f in os.listdir(job_dir)
-                    if not f.endswith(".part") and os.path.isfile(os.path.join(job_dir, f))
-                ]
-                if files:
-                    fp = max(files, key=os.path.getsize)
-            if not fp or not os.path.isfile(fp):
-                raise RuntimeError("Downloaded file could not be located.")
+            fp = locate_downloaded_file(ydl, info, job_dir, prefer_mp4)
             return info, fp
     finally:
         webbrowser.open = orig_open
@@ -376,9 +455,140 @@ def run_download(yt_dlp, raw_url: str, mode: str, quality: str, allow_merge: boo
         webbrowser.open_new_tab = orig_open_tab
 
 
+def build_base_ydl_opts(
+    raw_url: str,
+    outtmpl: str,
+    ffmpeg_path: Optional[str],
+    use_yt_clients: bool,
+) -> dict:
+    opts: dict = {
+        "quiet": False,
+        "no_warnings": True,
+        "noplaylist": True,
+        "socket_timeout": 30,
+        # Disable external JS/WebView runtimes so a-Shell mini never pops open a YouTube error window
+        "js_runtimes": {},
+        "outtmpl": outtmpl,
+        "restrictfilenames": True,
+    }
+    if ffmpeg_path:
+        opts["ffmpeg_location"] = ffmpeg_path
+    if use_yt_clients and is_youtube_url(raw_url):
+        # Query mobile/Safari YouTube clients first for full HD (1080p/1440p/4K) streams without a JS runtime
+        opts["extractor_args"] = {
+            "youtube": {
+                "player_client": ["android_vr", "web_safari", "ios", "tv", "web"],
+            }
+        }
+    return opts
+
+
+def run_manual_ffmpeg_merge(
+    yt_dlp,
+    raw_url: str,
+    quality: str,
+    job_dir: str,
+    ffmpeg_path: Optional[str],
+    use_yt_clients: bool,
+):
+    h = f"[height<={quality}]" if quality in ("1080", "720", "480") else ""
+    res_pref = f"res:{quality}" if quality in ("1080", "720", "480") else "res"
+    sort_pref = [res_pref, "fps", "vcodec:h264", "ext:mp4"]
+
+    v_dir = os.path.join(job_dir, "v")
+    a_dir = os.path.join(job_dir, "a")
+    os.makedirs(v_dir, exist_ok=True)
+    os.makedirs(a_dir, exist_ok=True)
+
+    v_opts = build_base_ydl_opts(raw_url, os.path.join(v_dir, "video.%(ext)s"), ffmpeg_path, use_yt_clients)
+    v_opts["format"] = f"bv*{h}[vcodec!^=av01]/bv*{h}/bv*"
+    v_opts["format_sort"] = sort_pref
+    v_info, v_path = run_ydl_once(yt_dlp, raw_url, v_opts, v_dir, prefer_mp4=False)
+
+    # If the selected stream already includes audio, no merge is needed
+    if v_info.get("acodec") not in (None, "none"):
+        return v_info, v_path
+
+    a_opts = build_base_ydl_opts(raw_url, os.path.join(a_dir, "audio.%(ext)s"), ffmpeg_path, use_yt_clients)
+    a_opts["format"] = "ba[ext=m4a]/ba"
+    _, a_path = run_ydl_once(yt_dlp, raw_url, a_opts, a_dir, prefer_mp4=False)
+
+    merged_path = os.path.join(job_dir, "clipkeep_merged.mp4")
+    # Try lossless stream copy first (instant on iPad), fallback to AAC audio transcode if audio is Opus/WebM
+    rc = os.system(f'ffmpeg -y -i "{v_path}" -i "{a_path}" -c copy -movflags +faststart "{merged_path}" >/dev/null 2>&1')
+    if rc != 0 or not os.path.isfile(merged_path) or os.path.getsize(merged_path) < 1024:
+        rc = os.system(f'ffmpeg -y -i "{v_path}" -i "{a_path}" -c:v copy -c:a aac -b:a 192k -movflags +faststart "{merged_path}" >/dev/null 2>&1')
+    if rc != 0 or not os.path.isfile(merged_path) or os.path.getsize(merged_path) < 1024:
+        raise RuntimeError("In-app ffmpeg merge failed.")
+    return v_info, merged_path
+
+
+def run_best_download(
+    yt_dlp,
+    raw_url: str,
+    mode: str,
+    quality: str,
+    job_dir: str,
+):
+    ffmpeg_path, ffmpeg_ok = has_ffmpeg_command()
+    allow_merge = mode == "video" and ffmpeg_ok
+
+    def attempt(sub_name: str, use_yt_clients: bool):
+        sub_dir = os.path.join(job_dir, sub_name)
+        os.makedirs(sub_dir, exist_ok=True)
+        outtmpl = os.path.join(sub_dir, "clipkeep_media.%(ext)s")
+
+        if allow_merge:
+            opts = build_base_ydl_opts(raw_url, outtmpl, ffmpeg_path, use_yt_clients)
+            opts.update(build_format_opts(mode, quality, True))
+            try:
+                return run_ydl_once(yt_dlp, raw_url, opts, sub_dir, prefer_mp4=True)
+            except Exception as exc:
+                print(f"Direct merge failed ({exc}); merging HD video + audio via a-Shell ffmpeg...", flush=True)
+                shutil.rmtree(sub_dir, ignore_errors=True)
+                os.makedirs(sub_dir, exist_ok=True)
+                try:
+                    return run_manual_ffmpeg_merge(yt_dlp, raw_url, quality, sub_dir, ffmpeg_path, use_yt_clients)
+                except Exception as merge_exc:
+                    print(f"HD merge unavailable ({merge_exc}); retrying single-file stream...", flush=True)
+                    shutil.rmtree(sub_dir, ignore_errors=True)
+                    os.makedirs(sub_dir, exist_ok=True)
+
+        opts = build_base_ydl_opts(raw_url, outtmpl, ffmpeg_path, use_yt_clients)
+        opts.update(build_format_opts(mode, quality, False))
+        return run_ydl_once(yt_dlp, raw_url, opts, sub_dir, prefer_mp4=False)
+
+    # First pass: use YouTube HD mobile/Safari clients on YouTube URLs
+    first_result = None
+    try:
+        first_result = attempt("pass1", use_yt_clients=True)
+    except Exception:
+        if not is_youtube_url(raw_url):
+            raise
+
+    # If YouTube returned <= 480p when user wanted HD (best/1080/720), try default yt-dlp clients and keep the sharper file
+    if is_youtube_url(raw_url) and mode == "video" and quality != "480":
+        first_h = extract_video_height(first_result[0]) if first_result else 0
+        if first_result is None or (0 < first_h <= 480):
+            if first_result is not None:
+                print(f"Got {first_h}p — checking alternate YouTube streams for higher quality...", flush=True)
+            try:
+                second_result = attempt("pass2", use_yt_clients=False)
+                second_h = extract_video_height(second_result[0])
+                if first_result is None or second_h > first_h:
+                    return second_result
+            except Exception:
+                if first_result is None:
+                    raise
+
+    if first_result is None:
+        raise RuntimeError("Could not download media from this URL.")
+    return first_result
+
+
 def main() -> None:
     if len(sys.argv) < 2:
-        raise SystemExit("Usage: clipkeep_grab.py <url> [video|audio] [best|1080|720|480] [--sync <folder> <~folder>]")
+        raise SystemExit("Usage: clipkeep_grab.py <url> [video|audio] [best|1080|720|480] [--sync <folder> <~folder>] [--return <baseUrl> <standalone>]")
 
     cmd = sys.argv[1].strip()
     if cmd == "--verify":
@@ -389,10 +599,7 @@ def main() -> None:
         base = decode_url_arg(sys.argv[2]) if len(sys.argv) > 2 else ""
         if base:
             sep = "&" if "?" in base else "?"
-            try:
-                webbrowser.open(f"{base}{sep}setupVerified=1&ytdlp={quote(str(ver))}")
-            except Exception:
-                pass
+            open_return_url(f"{base}{sep}setupVerified=1&ytdlp={quote(str(ver))}")
         return
 
     if cmd in ("--check-sync", "--scan-sync"):
@@ -423,13 +630,28 @@ def main() -> None:
     want_sync = False
     sync_folder = ""
     sync_tilde = ""
-    if "--sync" in sys.argv[4:]:
-        want_sync = True
-        idx = sys.argv.index("--sync", 4)
-        if idx + 1 < len(sys.argv):
-            sync_folder = decode_arg(sys.argv[idx + 1])
-        if idx + 2 < len(sys.argv):
-            sync_tilde = sys.argv[idx + 2].strip()
+    return_base = ""
+    standalone = False
+
+    i = 4
+    while i < len(sys.argv):
+        arg = sys.argv[i].strip()
+        if arg == "--sync":
+            want_sync = True
+            if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith("--"):
+                sync_folder = decode_arg(sys.argv[i + 1])
+                i += 1
+            if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith("--"):
+                sync_tilde = sys.argv[i + 1].strip()
+                i += 1
+        elif arg == "--return":
+            if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith("--"):
+                return_base = decode_url_arg(sys.argv[i + 1])
+                i += 1
+            if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith("--"):
+                standalone = sys.argv[i + 1].strip() == "1"
+                i += 1
+        i += 1
 
     sync_dir = resolve_sync_dir(sync_folder, sync_tilde) if want_sync else None
     use_icloud_dir = bool(want_sync and sync_dir)
@@ -441,23 +663,15 @@ def main() -> None:
 
     yt_dlp = ensure_yt_dlp()
     job_dir = tempfile.mkdtemp(prefix="clipkeep_dl_")
-    allow_merge = mode == "video"
     print(f"Downloading {mode} ({quality}) via yt-dlp...", flush=True)
 
     try:
-        try:
-            info, fp = run_download(yt_dlp, raw_url, mode, quality, allow_merge, job_dir)
-        except Exception as exc:
-            if allow_merge:
-                print(f"HD merge unavailable ({exc}); retrying single-file stream...", flush=True)
-                shutil.rmtree(job_dir, ignore_errors=True)
-                job_dir = tempfile.mkdtemp(prefix="clipkeep_dl_")
-                info, fp = run_download(yt_dlp, raw_url, mode, quality, False, job_dir)
-            else:
-                raise
+        info, fp = run_best_download(yt_dlp, raw_url, mode, quality, job_dir)
         ext = os.path.splitext(fp)[1].lstrip(".").lower() or info.get("ext") or ("m4a" if mode == "audio" else "mp4")
-        title = str(info.get("title") or os.path.splitext(os.path.basename(fp))[0])[:100]
-        res = extract_resolution_label(info) if mode == "video" else ""
+        title = normalize_name(str(info.get("title") or os.path.splitext(os.path.basename(fp))[0]))[:100]
+        uploader = normalize_name(str(info.get("uploader") or info.get("channel") or ""))[:80]
+        height = extract_video_height(info) if mode == "video" else 0
+        res = f"{height}p" if height > 0 else ""
         final_name, final_path = unique_target_path(target_dir, sanitize_filename(title, ext))
         safe_move_file(fp, final_path)
     finally:
@@ -466,9 +680,25 @@ def main() -> None:
     if use_icloud_dir:
         folder_label = os.path.basename(os.path.realpath(target_dir)) or sync_folder or "iCloud"
         print(f"Done{f' ({res})' if res else ''}! Synced to iCloud Drive/{folder_label}/{final_name}", flush=True)
-        print("Switch back to Clipkeep to add it to your Vault (it will sync to your other devices via iCloud).", flush=True)
     else:
         print(f"Done{f' ({res})' if res else ''}! Saved to Clipkeep_Inbox/{final_name}", flush=True)
+
+    if not standalone and return_base:
+        sep = "&" if "?" in return_base else "?"
+        qs = (
+            f"ready=1&title={quote(title)}&filename={quote(final_name)}"
+            f"&mode={quote(mode)}&ext={quote(ext)}&source={quote(raw_url)}"
+        )
+        if uploader:
+            qs += f"&uploader={quote(uploader)}"
+        if res:
+            qs += f"&res={quote(res)}"
+        if open_return_url(f"{return_base}{sep}{qs}"):
+            return
+
+    if use_icloud_dir:
+        print("Switch back to Clipkeep to add it to your Vault (synced with your other devices via iCloud).", flush=True)
+    else:
         print("Switch back to Clipkeep and tap 'Move into Vault'.", flush=True)
 
 

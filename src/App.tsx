@@ -30,6 +30,7 @@ import {
   buildICloudFilesAppUrl,
   decodeICloudSyncPayload,
   isStandalonePWA,
+  normalizeFilenameKey,
   type ICloudSyncManifest,
 } from './utils/api';
 import {extractFirstUrl, isSafeHttpUrl} from './utils/format';
@@ -140,17 +141,23 @@ export default function App() {
       setVaultItems(items);
       setStorageInfo(estimate);
 
-      // Backfill duration for any existing Vault items that don't have one stored yet
-      const missingDuration = items.filter(
-        (item) => (!item.duration || item.duration <= 0) && Boolean(item.blob),
+      // Backfill duration & video resolution for any existing Vault items missing metadata
+      const missingMetadata = items.filter(
+        (item) =>
+          Boolean(item.blob) &&
+          (!item.duration || item.duration <= 0 || (item.mode === 'video' && !item.videoHeight)),
       );
-      if (missingDuration.length > 0) {
+      if (missingMetadata.length > 0) {
         let updatedAny = false;
-        for (const item of missingDuration) {
+        for (const item of missingMetadata) {
           if (!item.blob) continue;
           const probed = await probeMediaDuration(item.blob, item.mode);
-          if (probed.duration && probed.duration > 0) {
-            const changed = await updateVaultItemDuration(item.id, probed.duration);
+          if ((probed.duration && probed.duration > 0) || (probed.videoHeight && probed.videoHeight > 0)) {
+            const changed = await updateVaultItemDuration(
+              item.id,
+              probed.duration,
+              probed.videoHeight,
+            );
             if (changed) updatedAny = true;
           }
         }
@@ -169,17 +176,23 @@ export default function App() {
       try {
         await flushPendingVaultDeletes();
         const currentItems = await listVaultItems();
-        const cloudLowerSet = new Set(manifest.files.map((f) => f.toLowerCase()));
-        const knownLowerSet = new Set(
-          icloudConfigRef.current.knownSyncedFilenames.map((f) => f.toLowerCase()),
+        const cloudKeySet = new Set(manifest.files.map((f) => normalizeFilenameKey(f)));
+        const knownKeySet = new Set(
+          icloudConfigRef.current.knownSyncedFilenames.map((f) => normalizeFilenameKey(f)),
         );
+        const isVerified = forceVerified || Boolean(manifest.verified);
+        // Once iCloud Sync is linked, treat the iCloud folder as the source of truth for the Vault
+        // so any file deleted from iCloud (even one originally imported before sync) is removed.
+        const mirrorEntireVault = icloudConfigRef.current.enabled || !isVerified;
 
         const removedIds = new Set<string>();
         for (const item of currentItems) {
-          const lowerName = item.filename.toLowerCase();
+          const itemKey = normalizeFilenameKey(item.filename);
           const isSyncedItem =
-            item.extractor === 'iCloud Sync' || knownLowerSet.has(lowerName);
-          if (isSyncedItem && !cloudLowerSet.has(lowerName)) {
+            mirrorEntireVault ||
+            item.extractor === 'iCloud Sync' ||
+            knownKeySet.has(itemKey);
+          if (isSyncedItem && !cloudKeySet.has(itemKey)) {
             await deleteVaultItem(item.id);
             clearPlaybackProgress(item.id);
             removedIds.add(item.id);
@@ -192,22 +205,23 @@ export default function App() {
         }
 
         const remainingItems = currentItems.filter((item) => !removedIds.has(item.id));
-        const vaultLowerSet = new Set(remainingItems.map((item) => item.filename.toLowerCase()));
+        const vaultKeySet = new Set(
+          remainingItems.map((item) => normalizeFilenameKey(item.filename)),
+        );
 
         // Track every Vault file that matches a file in the iCloud Sync folder so future deletions propagate
         const nextKnownSynced = new Set<string>();
         for (const item of remainingItems) {
-          const lower = item.filename.toLowerCase();
-          if (cloudLowerSet.has(lower)) {
-            nextKnownSynced.add(lower);
+          const key = normalizeFilenameKey(item.filename);
+          if (cloudKeySet.has(key)) {
+            nextKnownSynced.add(key);
           }
         }
 
         const pendingRemoteFiles = manifest.files.filter(
-          (filename) => !vaultLowerSet.has(filename.toLowerCase()),
+          (filename) => !vaultKeySet.has(normalizeFilenameKey(filename)),
         );
 
-        const isVerified = forceVerified || Boolean(manifest.verified);
         icloudSync.recordSyncResult({
           folderName: manifest.folder,
           folderPath: manifest.path,
@@ -337,10 +351,12 @@ export default function App() {
     if (params.get('ready') === '1') {
       const modeParam = params.get('mode') === 'audio' ? 'audio' : 'video';
       const sourceParam = params.get('source') || '';
+      const readyTitle = params.get('title') || undefined;
+      const readyRes = params.get('res') || '';
       setPendingDownload({
         waiting: false,
         ready: true,
-        title: params.get('title') || undefined,
+        title: readyTitle,
         uploader: params.get('uploader') || undefined,
         duration: params.get('duration') || undefined,
         filename: params.get('filename') || undefined,
@@ -352,6 +368,11 @@ export default function App() {
         shortcutSetup.markVerified();
       }
       setActiveTab('vault');
+      showToast(
+        readyTitle
+          ? `Downloaded "${readyTitle}"${readyRes ? ` (${readyRes})` : ''} — tap Step 2 to add it to your Vault.`
+          : 'Download finished — tap Step 2 to add it to your Vault.',
+      );
       window.history.replaceState({}, '', window.location.pathname);
       return;
     }
@@ -401,17 +422,20 @@ export default function App() {
     setPlaybackProgressMap(getAllPlaybackProgress());
   }, []);
 
-  const handleDurationDetected = useCallback(async (itemId: string, durationSeconds: number) => {
-    try {
-      const changed = await updateVaultItemDuration(itemId, durationSeconds);
-      if (changed) {
-        const refreshed = await listVaultItems();
-        setVaultItems(refreshed);
+  const handleDurationDetected = useCallback(
+    async (itemId: string, durationSeconds?: number | null, videoHeight?: number | null) => {
+      try {
+        const changed = await updateVaultItemDuration(itemId, durationSeconds, videoHeight);
+        if (changed) {
+          const refreshed = await listVaultItems();
+          setVaultItems(refreshed);
+        }
+      } catch {
+        // ignore metadata backfill failures
       }
-    } catch {
-      // ignore metadata backfill failures
-    }
-  }, []);
+    },
+    [],
+  );
 
   const handleExportFiles = useCallback(
     async (item: OfflineMediaItem) => {
@@ -542,6 +566,7 @@ export default function App() {
         duration: probed.duration,
         durationString:
           probed.durationString || (usePendingMeta && pendingDownload.duration) || '',
+        videoHeight: probed.videoHeight,
         thumbnailDataUrl: null,
         savedAt: Date.now(),
         blob: file,
@@ -571,10 +596,10 @@ export default function App() {
         }
       } else if (icloudSync.config.enabled) {
         // If any imported file matched a pending remote iCloud file, track it automatically
-        const pendingLower = new Set(
-          icloudSync.config.pendingRemoteFiles.map((f) => f.toLowerCase()),
+        const pendingKeys = new Set(
+          icloudSync.config.pendingRemoteFiles.map((f) => normalizeFilenameKey(f)),
         );
-        const matched = importedFilenames.filter((f) => pendingLower.has(f.toLowerCase()));
+        const matched = importedFilenames.filter((f) => pendingKeys.has(normalizeFilenameKey(f)));
         if (matched.length > 0) {
           icloudSync.addKnownSyncedFiles(matched);
         }
@@ -614,7 +639,9 @@ export default function App() {
     playingItem &&
       icloudSync.config.enabled &&
       (playingItem.extractor === 'iCloud Sync' ||
-        icloudSync.config.knownSyncedFilenames.includes(playingItem.filename.toLowerCase())),
+        icloudSync.config.knownSyncedFilenames.some(
+          (name) => normalizeFilenameKey(name) === normalizeFilenameKey(playingItem.filename),
+        )),
   );
   const canExternalDelete =
     Boolean(pendingDeleteItem) &&

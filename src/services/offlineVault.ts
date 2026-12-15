@@ -56,9 +56,9 @@ export async function getStorageEstimate(): Promise<{usage: number; quota: numbe
 export function probeMediaDuration(
   blob: Blob,
   mode: MediaMode,
-): Promise<{duration: number | null; durationString: string}> {
+): Promise<{duration: number | null; durationString: string; videoHeight: number | null}> {
   if (typeof document === 'undefined' || typeof URL === 'undefined') {
-    return Promise.resolve({duration: null, durationString: ''});
+    return Promise.resolve({duration: null, durationString: '', videoHeight: null});
   }
 
   return new Promise((resolve) => {
@@ -71,24 +71,29 @@ export function probeMediaDuration(
     }
 
     let settled = false;
-    const finish = (seconds: number | null) => {
+    const finish = (seconds: number | null, height: number | null) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
       el.removeAttribute('src');
       el.load();
       URL.revokeObjectURL(url);
+      const validHeight = height && Number.isFinite(height) && height > 0 ? Math.round(height) : null;
       if (seconds !== null && Number.isFinite(seconds) && seconds > 0) {
         const rounded = Math.round(seconds);
-        resolve({duration: rounded, durationString: formatTimestamp(rounded)});
+        resolve({duration: rounded, durationString: formatTimestamp(rounded), videoHeight: validHeight});
       } else {
-        resolve({duration: null, durationString: ''});
+        resolve({duration: null, durationString: '', videoHeight: validHeight});
       }
     };
 
-    const timer = window.setTimeout(() => finish(null), 6000);
-    el.onloadedmetadata = () => finish(el.duration);
-    el.onerror = () => finish(null);
+    const timer = window.setTimeout(() => finish(null, null), 6000);
+    el.onloadedmetadata = () =>
+      finish(
+        el.duration,
+        el instanceof HTMLVideoElement && el.videoHeight > 0 ? el.videoHeight : null,
+      );
+    el.onerror = () => finish(null, null);
     el.src = url;
   });
 }
@@ -101,21 +106,40 @@ export async function saveMediaToVault(item: OfflineMediaItem): Promise<void> {
 
 export async function updateVaultItemDuration(
   id: string,
-  durationSeconds: number,
+  durationSeconds?: number | null,
+  videoHeight?: number | null,
 ): Promise<boolean> {
-  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return false;
+  const validDuration =
+    typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? Math.round(durationSeconds)
+      : null;
+  const validHeight =
+    typeof videoHeight === 'number' && Number.isFinite(videoHeight) && videoHeight > 0
+      ? Math.round(videoHeight)
+      : null;
+  if (validDuration === null && validHeight === null) return false;
   const db = await getDb();
   const existing = (await db.get(STORE_NAME, id)) as OfflineMediaItem | undefined;
   if (!existing) return false;
-  const rounded = Math.round(durationSeconds);
-  const formatted = formatTimestamp(rounded);
-  if (existing.duration === rounded && existing.durationString === formatted) {
+
+  const nextDuration = validDuration ?? existing.duration;
+  const nextDurationString =
+    validDuration !== null ? formatTimestamp(validDuration) : existing.durationString;
+  const nextHeight = validHeight ?? existing.videoHeight ?? null;
+
+  if (
+    existing.duration === nextDuration &&
+    existing.durationString === nextDurationString &&
+    (existing.videoHeight ?? null) === nextHeight
+  ) {
     return false;
   }
+
   await db.put(STORE_NAME, {
     ...existing,
-    duration: rounded,
-    durationString: formatted,
+    duration: nextDuration,
+    durationString: nextDurationString,
+    videoHeight: nextHeight,
   });
   return true;
 }

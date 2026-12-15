@@ -15,6 +15,7 @@ export interface OfflineMediaItem {
   size: number;
   duration: number | null;
   durationString: string;
+  videoHeight?: number | null;
   thumbnailDataUrl: string | null;
   savedAt: number;
   blob: Blob;

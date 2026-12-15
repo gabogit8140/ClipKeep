@@ -54,6 +54,10 @@ export function sanitizeBookmarkName(name: string): string {
   return name.replace(/["'`;$&|\\\r\n]+/g, '').trim();
 }
 
+export function normalizeFilenameKey(name: string): string {
+  return name.normalize('NFC').trim().toLowerCase();
+}
+
 function buildTildeBookmarkArg(icloudFolder?: string | null): string {
   const clean = sanitizeBookmarkName(icloudFolder || '');
   if (!clean) return '';
@@ -76,10 +80,13 @@ export function buildAShellDownloadToVaultCommand(params: {
   const encodedTargetUrl = encodeStrictArg(params.url.trim());
   const bootstrap = buildEmbeddedPythonBootstrap();
   const cleanFolder = sanitizeBookmarkName(params.icloudFolder || '');
+  const baseUrl = getGitHubPagesBaseUrl();
+  const standaloneFlag = isStandalonePWA() ? '1' : '0';
   const syncArgs = cleanFolder
     ? ` --sync ${encodeStrictArg(cleanFolder)}${buildTildeBookmarkArg(cleanFolder)}`
     : '';
-  return `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality}${syncArgs}`;
+  const returnArgs = ` --return ${encodeStrictArg(baseUrl)} ${standaloneFlag}`;
+  return `${bootstrap} ${encodedTargetUrl} ${params.mode} ${params.quality}${syncArgs}${returnArgs}`;
 }
 
 export function buildAShellVerifyCommand(): string {
@@ -168,10 +175,12 @@ export function decodeICloudSyncPayload(raw: string): ICloudSyncManifest | null 
     }
     return {
       v: typeof parsed.v === 'number' ? parsed.v : 1,
-      folder: parsed.folder,
+      folder: parsed.folder.normalize('NFC'),
       path: typeof parsed.path === 'string' && parsed.path.startsWith('/') ? parsed.path : undefined,
       ts: typeof parsed.ts === 'number' ? parsed.ts : Date.now(),
-      files: parsed.files.filter((f): f is string => typeof f === 'string'),
+      files: parsed.files
+        .filter((f): f is string => typeof f === 'string')
+        .map((f) => f.normalize('NFC')),
       verified: Boolean(parsed.verified),
     };
   } catch {

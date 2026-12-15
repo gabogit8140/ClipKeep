@@ -1,4 +1,5 @@
 import {useCallback, useState} from 'react';
+import {normalizeFilenameKey} from '../utils/api';
 
 const STORAGE_KEY = 'clipkeep_icloud_sync_v1';
 
@@ -45,7 +46,13 @@ function readStoredConfig(): ICloudSyncConfig {
         ? parsed.pendingRemoteFiles.filter((f): f is string => typeof f === 'string')
         : [],
       knownSyncedFilenames: Array.isArray(parsed.knownSyncedFilenames)
-        ? parsed.knownSyncedFilenames.filter((f): f is string => typeof f === 'string')
+        ? Array.from(
+            new Set(
+              parsed.knownSyncedFilenames
+                .filter((f): f is string => typeof f === 'string')
+                .map((f) => normalizeFilenameKey(f)),
+            ),
+          )
         : [],
       awaitingClipboardApply: Boolean(parsed.awaitingClipboardApply),
     };
@@ -163,7 +170,7 @@ export function useICloudSync(): ICloudSyncState {
         lastSyncedAt: now,
         pendingRemoteFiles: params.pendingRemoteFiles,
         knownSyncedFilenames: Array.from(
-          new Set(params.knownSyncedFilenames.map((f) => f.toLowerCase())),
+          new Set(params.knownSyncedFilenames.map((f) => normalizeFilenameKey(f))),
         ),
         awaitingClipboardApply: false,
       }));
@@ -174,14 +181,16 @@ export function useICloudSync(): ICloudSyncState {
   const addKnownSyncedFiles = useCallback(
     (filenames: string[]) => {
       if (filenames.length === 0) return;
-      const lowerAdded = filenames.map((f) => f.toLowerCase());
+      const normalizedAdded = filenames.map((f) => normalizeFilenameKey(f));
       update((prev) => {
-        const addedSet = new Set(lowerAdded);
+        const addedSet = new Set(normalizedAdded);
         return {
           ...prev,
-          knownSyncedFilenames: Array.from(new Set([...prev.knownSyncedFilenames, ...lowerAdded])),
+          knownSyncedFilenames: Array.from(
+            new Set([...prev.knownSyncedFilenames, ...normalizedAdded]),
+          ),
           pendingRemoteFiles: prev.pendingRemoteFiles.filter(
-            (name) => !addedSet.has(name.toLowerCase()),
+            (name) => !addedSet.has(normalizeFilenameKey(name)),
           ),
         };
       });
@@ -191,11 +200,15 @@ export function useICloudSync(): ICloudSyncState {
 
   const removeKnownSyncedFile = useCallback(
     (filename: string) => {
-      const lower = filename.toLowerCase();
+      const normalized = normalizeFilenameKey(filename);
       update((prev) => ({
         ...prev,
-        knownSyncedFilenames: prev.knownSyncedFilenames.filter((f) => f !== lower),
-        pendingRemoteFiles: prev.pendingRemoteFiles.filter((f) => f.toLowerCase() !== lower),
+        knownSyncedFilenames: prev.knownSyncedFilenames.filter(
+          (f) => normalizeFilenameKey(f) !== normalized,
+        ),
+        pendingRemoteFiles: prev.pendingRemoteFiles.filter(
+          (f) => normalizeFilenameKey(f) !== normalized,
+        ),
       }));
     },
     [update],

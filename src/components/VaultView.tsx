@@ -28,6 +28,7 @@ import {
   buildAShellScanICloudCommand,
   buildAShellShortcutUrl,
   buildICloudFilesAppUrl,
+  normalizeFilenameKey,
 } from '../utils/api';
 import {
   extractFirstUrl,
@@ -133,7 +134,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
   const awaitingApply = icloudSync.config.awaitingClipboardApply;
 
   const knownSyncedSet = useMemo(
-    () => new Set(icloudSync.config.knownSyncedFilenames.map((f) => f.toLowerCase())),
+    () => new Set(icloudSync.config.knownSyncedFilenames.map((f) => normalizeFilenameKey(f))),
     [icloudSync.config.knownSyncedFilenames],
   );
 
@@ -879,7 +880,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
               const isSyncedInICloud =
                 icloudEnabled &&
                 (item.extractor === 'iCloud Sync' ||
-                  knownSyncedSet.has(item.filename.toLowerCase()));
+                  knownSyncedSet.has(normalizeFilenameKey(item.filename)));
 
               return (
                 <article
@@ -952,7 +953,12 @@ export const VaultView: React.FC<VaultViewProps> = ({
                         )}
                       </p>
                       <p className="mt-1 font-mono text-xs font-medium text-slate-700 tabular-nums">
-                        {item.ext.toUpperCase()} · {formatBytes(item.size)}
+                        {item.ext.toUpperCase()}
+                        {item.mode === 'video' && item.videoHeight && item.videoHeight > 0
+                          ? ` · ${item.videoHeight}p`
+                          : ''}
+                        {' · '}
+                        {formatBytes(item.size)}
                         {displayDuration ? ` · ${displayDuration}` : ''}
                         {item.savedAt ? ` · ${formatSavedDate(item.savedAt)}` : ''}
                       </p>

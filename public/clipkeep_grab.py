@@ -179,25 +179,69 @@ def is_fatal_extract_error(exc: Exception) -> bool:
 
 def build_format_opts(mode: str, quality: str, allow_merge: bool) -> dict:
     if mode == "audio":
-        return {"format": "ba[ext=m4a]/ba/b"}
+        return {"format": "ba[ext=m4a]/ba[acodec^=mp4a]/ba/b"}
 
     h = f"[height<={quality}]" if quality in ("1080", "720", "480") else ""
-    # Always prioritize resolution & fps FIRST, then iPadOS-friendly codecs (H.264/HEVC/AAC/MP4)
+    # Within each iOS-compatible codec tier, pick highest resolution & fps first
     res_pref = f"res:{quality}" if quality in ("1080", "720", "480") else "res"
     sort_pref = [res_pref, "fps", "vcodec:h264", "acodec:m4a", "ext:mp4:m4a"]
 
     if allow_merge:
+        # Strictly prefer Apple-native video codecs (H.264 avc1, then HEVC hvc1) + AAC/M4A audio.
+        # Avoids muxing VP9 (vp09) or AV1 (av01) into .mp4, which renders as black/no video on iPadOS Safari.
+        h264 = f"bv*{h}[vcodec^=avc1]"
+        hevc = f"bv*{h}[vcodec^=hvc1]"
         return {
-            # Prefer non-AV1 high-res video (avoids blank playback on older iPads) + M4A audio,
-            # falling back to any best video + best audio, then single-file streams.
-            "format": f"bv*{h}[vcodec!^=av01]+ba[ext=m4a]/bv*{h}[vcodec!^=av01]+ba/bv*{h}+ba/b{h}/bv*+ba/b",
+            "format": (
+                f"{h264}+ba[ext=m4a]/"
+                f"{h264}+ba[acodec^=mp4a]/"
+                f"{hevc}+ba[ext=m4a]/"
+                f"{hevc}+ba[acodec^=mp4a]/"
+                f"{h264}+ba/"
+                f"{hevc}+ba/"
+                f"b{h}[ext=mp4][vcodec^=avc1]/"
+                f"b{h}[ext=mp4]/"
+                f"bv*{h}[vcodec!^=vp9][vcodec!^=vp09][vcodec!^=av01]+ba/"
+                f"b{h}/bv*{h}+ba/b"
+            ),
             "format_sort": sort_pref,
             "merge_output_format": "mp4",
+            # Move MP4 moov atom to the front so long/large videos start & scrub reliably on iPadOS
+            "postprocessor_args": {
+                "merger": ["-movflags", "+faststart"],
+            },
         }
     return {
-        "format": f"b{h}[ext=mp4]/b{h}/b",
+        "format": f"b{h}[ext=mp4][vcodec^=avc1]/b{h}[ext=mp4]/b{h}/b",
         "format_sort": sort_pref,
     }
+
+
+def extract_video_codec_label(info: dict) -> str:
+    candidates = [info.get("vcodec")]
+    for item in info.get("requested_downloads") or []:
+        if isinstance(item, dict):
+            candidates.append(item.get("vcodec"))
+            for fmt in item.get("requested_formats") or []:
+                if isinstance(fmt, dict):
+                    candidates.append(fmt.get("vcodec"))
+    for fmt in info.get("requested_formats") or []:
+        if isinstance(fmt, dict):
+            candidates.append(fmt.get("vcodec"))
+    for c in candidates:
+        if not isinstance(c, str) or not c or c == "none":
+            continue
+        cl = c.lower()
+        if cl.startswith(("avc", "h264")):
+            return "H.264"
+        if cl.startswith(("hvc", "hev", "h265")):
+            return "HEVC"
+        if cl.startswith(("vp9", "vp09")):
+            return "VP9"
+        if cl.startswith("av01"):
+            return "AV1"
+        return c
+    return ""
 
 
 def sanitize_filename(name: str, ext: str) -> str:
@@ -583,23 +627,38 @@ def run_manual_ffmpeg_merge(
     os.makedirs(a_dir, exist_ok=True)
 
     v_opts = build_base_ydl_opts(raw_url, os.path.join(v_dir, "video.%(ext)s"), ffmpeg_path, use_yt_clients)
-    v_opts["format"] = f"bv*{h}[vcodec!^=av01]/bv*{h}/bv*"
+    # Strictly pick iPadOS-native H.264 (avc1) or HEVC (hvc1) so MP4 always renders video cleanly
+    v_opts["format"] = (
+        f"bv*{h}[vcodec^=avc1]/"
+        f"bv*{h}[vcodec^=hvc1]/"
+        f"b{h}[ext=mp4][vcodec^=avc1]/"
+        f"b{h}[ext=mp4]/"
+        f"bv*{h}[vcodec!^=vp9][vcodec!^=vp09][vcodec!^=av01]/"
+        f"bv*{h}/bv*"
+    )
     v_opts["format_sort"] = sort_pref
     v_info, v_path = run_ydl_once(yt_dlp, raw_url, v_opts, v_dir, prefer_mp4=False)
 
-    # If the selected stream already includes audio, no merge is needed
+    # If the selected stream already includes audio, remux with +faststart for long-video reliability
     if v_info.get("acodec") not in (None, "none"):
+        fast_path = os.path.join(job_dir, "clipkeep_fast.mp4")
+        if v_path.lower().endswith(".mp4"):
+            rc = os.system(f'ffmpeg -y -i "{v_path}" -c copy -movflags +faststart "{fast_path}" >/dev/null 2>&1')
+            if rc == 0 and os.path.isfile(fast_path) and os.path.getsize(fast_path) >= 1024:
+                return v_info, fast_path
         return v_info, v_path
 
     a_opts = build_base_ydl_opts(raw_url, os.path.join(a_dir, "audio.%(ext)s"), ffmpeg_path, use_yt_clients)
-    a_opts["format"] = "ba[ext=m4a]/ba"
+    a_opts["format"] = "ba[ext=m4a]/ba[acodec^=mp4a]/ba"
     _, a_path = run_ydl_once(yt_dlp, raw_url, a_opts, a_dir, prefer_mp4=False)
 
     merged_path = os.path.join(job_dir, "clipkeep_merged.mp4")
+    vcodec = str(v_info.get("vcodec") or "").lower()
+    vtag_flag = " -tag:v hvc1" if vcodec.startswith(("hev", "hvc", "h265")) else ""
     # Try lossless stream copy first (instant on iPad), fallback to AAC audio transcode if audio is Opus/WebM
-    rc = os.system(f'ffmpeg -y -i "{v_path}" -i "{a_path}" -c copy -movflags +faststart "{merged_path}" >/dev/null 2>&1')
+    rc = os.system(f'ffmpeg -y -i "{v_path}" -i "{a_path}" -c copy{vtag_flag} -movflags +faststart "{merged_path}" >/dev/null 2>&1')
     if rc != 0 or not os.path.isfile(merged_path) or os.path.getsize(merged_path) < 1024:
-        rc = os.system(f'ffmpeg -y -i "{v_path}" -i "{a_path}" -c:v copy -c:a aac -b:a 192k -movflags +faststart "{merged_path}" >/dev/null 2>&1')
+        rc = os.system(f'ffmpeg -y -i "{v_path}" -i "{a_path}" -c:v copy{vtag_flag} -c:a aac -b:a 192k -movflags +faststart "{merged_path}" >/dev/null 2>&1')
     if rc != 0 or not os.path.isfile(merged_path) or os.path.getsize(merged_path) < 1024:
         raise RuntimeError("In-app ffmpeg merge failed.")
     return v_info, merged_path
@@ -759,7 +818,9 @@ def main() -> None:
         title = normalize_name(str(info.get("title") or os.path.splitext(os.path.basename(fp))[0]))[:100]
         uploader = normalize_name(str(info.get("uploader") or info.get("channel") or ""))[:80]
         height = extract_video_height(info) if mode == "video" else 0
+        codec = extract_video_codec_label(info) if mode == "video" else ""
         res = f"{height}p" if height > 0 else ""
+        detail = " · ".join(p for p in (res, codec) if p)
         final_name, final_path = unique_target_path(target_dir, sanitize_filename(title, ext))
         safe_move_file(fp, final_path)
     finally:
@@ -767,9 +828,9 @@ def main() -> None:
 
     if use_icloud_dir:
         folder_label = os.path.basename(os.path.realpath(target_dir)) or sync_folder or "iCloud"
-        print(f"Done{f' ({res})' if res else ''}! Synced to iCloud Drive/{folder_label}/{final_name}", flush=True)
+        print(f"Done{f' ({detail})' if detail else ''}! Synced to iCloud Drive/{folder_label}/{final_name}", flush=True)
     else:
-        print(f"Done{f' ({res})' if res else ''}! Saved to Clipkeep_Inbox/{final_name}", flush=True)
+        print(f"Done{f' ({detail})' if detail else ''}! Saved to Clipkeep_Inbox/{final_name}", flush=True)
 
     if not standalone and return_base:
         sep = "&" if "?" in return_base else "?"

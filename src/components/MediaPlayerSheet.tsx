@@ -41,6 +41,7 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [resumedAt, setResumedAt] = useState<number | null>(null);
+  const [playbackIssue, setPlaybackIssue] = useState<string | null>(null);
 
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const hasRestoredRef = useRef(false);
@@ -72,6 +73,7 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
 
     hasRestoredRef.current = false;
     lastSavedTickRef.current = 0;
+    setPlaybackIssue(null);
     const saved = getPlaybackProgress(item.id);
     setResumedAt(saved ? saved.currentTime : null);
 
@@ -131,6 +133,19 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
     const el = mediaRef.current;
     if (!item || !el || hasRestoredRef.current) return;
     hasRestoredRef.current = true;
+
+    if (
+      item.mode === 'video' &&
+      el instanceof HTMLVideoElement &&
+      el.videoWidth === 0 &&
+      el.videoHeight === 0
+    ) {
+      setPlaybackIssue(
+        'This MP4 file uses a video codec (such as VP9 or AV1) that iOS Safari cannot render. Re-download it to get an iOS-compatible H.264 MP4.',
+      );
+    } else {
+      setPlaybackIssue(null);
+    }
 
     const detectedDuration =
       Number.isFinite(el.duration) && el.duration > 0 && (!item.duration || item.duration <= 0)
@@ -256,6 +271,11 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
               onPause={persistCurrentTimeAndNotify}
               onSeeked={saveCurrentTimeOnly}
               onEnded={handleEnded}
+              onError={() =>
+                setPlaybackIssue(
+                  'iOS could not decode this video file (unsupported codec or incomplete MP4 header). Re-download it to get an iOS-compatible H.264 MP4.',
+                )
+              }
               className="aspect-video w-full bg-black object-contain"
             />
           ) : (
@@ -284,11 +304,20 @@ export const MediaPlayerSheet: React.FC<MediaPlayerSheetProps> = ({
                 onPause={persistCurrentTimeAndNotify}
                 onSeeked={saveCurrentTimeOnly}
                 onEnded={handleEnded}
+                onError={() =>
+                  setPlaybackIssue('iOS could not play this audio file. Try re-downloading it.')
+                }
                 className="w-full"
               />
             </div>
           )}
         </div>
+
+        {playbackIssue && (
+          <div className="mt-3 rounded-xl border border-amber-400 bg-amber-50 px-3.5 py-2.5 text-xs font-medium leading-relaxed text-amber-950">
+            {playbackIssue}
+          </div>
+        )}
 
         {resumedAt !== null && resumedAt >= 2 && (
           <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-slate-300 bg-slate-100 px-3.5 py-2 text-xs font-medium text-slate-800">
